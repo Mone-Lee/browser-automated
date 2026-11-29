@@ -56,6 +56,8 @@ interface ProbeResult {
   textTruncated: boolean;
   rowsTruncated: boolean;
   tables?: TableView[];
+  /** 表单值、单选标签及表格行操作的实际定位信息。 */
+  controls?: Array<Omit<ObservationTarget, 'id'>>;
   /** 记录滚动容器的位置，区分正常滚动和对静止页面的重复动作。 */
   scrolls?: Array<{ index: number; top: number; left: number }>;
   /** 文本节点是否完整落在视口及所有裁剪容器内，仅用于排除截图未覆盖目标的情况。 */
@@ -121,11 +123,58 @@ const PROBE_SCRIPT = `(() => {
     return data.length ? [{ index, headers: headers.map(cell => clean(cell.innerText)), rows: data.slice(0, 20) }] : [];
   });
 
-  // 标签页选择状态与非零滚动位置用于辨识切换后的当前视图；零位置无需重复记录。
+  // 只读生成唯一结构路径；执行前重新采集并核对，避免复用已变化页面的路径。
+  const selectorOf = element => {
+    const parts = [];
+    for (let current = element; current && current !== document.documentElement; current = current.parentElement) {
+      parts.unshift(current.tagName.toLowerCase() + ':nth-child(' + (Array.from(current.parentElement.children).indexOf(current) + 1) + ')');
+    }
+    return 'html > ' + parts.join(' > ');
+  };
+  const displayed = element => {
+    if (!element || !element.getClientRects().length) return false;
+    for (let current = element; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  };
+  // 原生单选框可能透明隐藏；只采集实际关联且可见的 label，不把任意祖先当作点击目标。
+  const controls = Array.from(document.querySelectorAll('input, textarea, select, [role="radio"], tr button, tr a, [role="row"] [role="button"], a[href]')).flatMap(element => {
+    const type = (element.getAttribute('type') || '').toLowerCase();
+    if (['hidden', 'password', 'file'].includes(type)) return [];
+    const role = element.getAttribute('role') || (element.matches('a') ? 'link' : element.matches('button') ? 'button' : element.matches('select') ? 'combobox' : type === 'radio' || type === 'checkbox' ? type : type === 'number' ? 'spinbutton' : type === 'search' ? 'searchbox' : 'textbox');
+    const labels = Array.from(element.labels || []);
+    const clickElement = ['radio', 'checkbox'].includes(role) && !displayed(element) ? labels.find(displayed) : element;
+    const row = element.closest('tr, [role="row"]');
+    const cell = element.closest('td, [role="cell"], [role="gridcell"]');
+    const table = row && row.closest('table, [role="table"], [role="grid"]');
+    const cells = row ? Array.from(row.children).filter(item => item.matches('th, td, [role="cell"], [role="gridcell"]')) : [];
+    // 固定表头可能与表体分属两个 table；仅采用最近共同容器中列数一致且名称无冲突的表头。
+    let headers = [];
+    for (let scope = table; scope && !headers.length; scope = scope.parentElement) {
+      const matches = Array.from(scope.querySelectorAll('tr, [role="row"]')).map(header => Array.from(header.children).filter(item => item.matches('th, [role="columnheader"]'))).filter(header => header.length && header.length === cells.length);
+      if (!matches.length) continue;
+      if (new Set(matches.map(header => JSON.stringify(header.map(item => clean(item.innerText))))).size === 1) headers = matches[0];
+      break;
+    }
+    const column = cell && headers.length === cells.length ? clean(headers[cells.indexOf(cell)]?.innerText) : '';
+    const context = row ? clean(row.innerText) : '';
+    const label = clean(element.getAttribute('aria-label') || labels.map(item => item.innerText).join(' ') || (['button', 'link', 'radio'].includes(role) ? element.innerText : '') || column || element.getAttribute('placeholder') || '');
+    const identity = headers.flatMap((header, index) => /编号|编码|\\bID\\b/iu.test(clean(header.innerText)) && cells[index] ? [clean(cells[index].innerText)] : []).join(' ');
+    const name = context ? label + '（' + (identity || context) + '）' : label;
+    const selector = selectorOf(element);
+    return [{ ref: selectorOf(clickElement || element), role, name, visible: displayed(clickElement), control: { selector, label, context }, context,
+      ...(['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(role) && 'value' in element ? { value: String(element.value) } : {}),
+      ...(['radio', 'checkbox'].includes(role) ? { checked: element.getAttribute('aria-checked') === 'true' || element.checked === true } : {}),
+      ...(element.matches('a[href]') ? { href: element.href } : {}) }];
+  });
+
+  // 页签与单选分段控件共用选择状态证据；单选名称来自关联标签，不能只看正文中是否出现名称。
   const tabs = Array.from(document.querySelectorAll('[role="tab"]')).map((tab) => ({
     name: clean(tab.innerText || tab.getAttribute('aria-label')),
     selected: tab.getAttribute('aria-selected') === 'true',
-  }));
+  })).concat(controls.filter(item => item.role === 'radio' && item.visible).map(item => ({ name: item.name, selected: item.checked })));
   const scrolls = Array.from(document.querySelectorAll('*')).flatMap((element, index) =>
     element.scrollTop || element.scrollLeft ? [{ index, top: element.scrollTop, left: element.scrollLeft }] : []);
 
@@ -152,7 +201,7 @@ const PROBE_SCRIPT = `(() => {
     }
   }
   // 显式返回截断标记，调用方据此避免把受限采样误认为完整页面内容。
-  return JSON.stringify({ text, rows, tabs, tables, scrolls, visualText, textTruncated: fullText.length > text.length, rowsTruncated: allRows.length > rows.length });
+  return JSON.stringify({ text, rows, tabs, tables, controls, scrolls, visualText, textTruncated: fullText.length > text.length, rowsTruncated: allRows.length > rows.length });
 })()`;
 
 // 仅识别可见的加载指示器；空列表文本本身不能用于判断加载状态。
@@ -175,7 +224,7 @@ function parseProbeOutput(output: string): ProbeResult {
   let value: unknown = JSON.parse(output.trim());
   if (typeof value === 'string') value = JSON.parse(value);
   const probe = value as Partial<ProbeResult>;
-  return { text: probe.text ?? '', rows: probe.rows ?? [], tabs: probe.tabs ?? [], tables: probe.tables ?? [], scrolls: probe.scrolls ?? [], visualText: probe.visualText, textTruncated: probe.textTruncated === true, rowsTruncated: probe.rowsTruncated === true };
+  return { text: probe.text ?? '', rows: probe.rows ?? [], tabs: probe.tabs ?? [], tables: probe.tables ?? [], controls: probe.controls ?? [], scrolls: probe.scrolls ?? [], visualText: probe.visualText, textTruncated: probe.textTruncated === true, rowsTruncated: probe.rowsTruncated === true };
 }
 
 /** 完整保留快照引用，避免单元格较多时裁掉页签；可达不等于处于视口内，点击时仍由浏览器核验。 */
@@ -340,12 +389,18 @@ export function createBrowserPort(
       const snapshot = agent.snapshotJson();
       const url = agent.getUrl();
       if (shotPath) agent.screenshot(shotPath);
-      const { targets, truncated: targetsTruncated } = parseTargets(snapshot);
+      const parsedTargets = parseTargets(snapshot);
       let probe: ProbeResult = { text: '', rows: [], tabs: [], textTruncated: false, rowsTruncated: false };
       let probeError: string | undefined;
       try { probe = parseProbeOutput(agent.evaluate(PROBE_SCRIPT.replace('__VISUAL__', String(visual)))); } catch (error) {
         probeError = error instanceof Error ? error.message : String(error);
       }
+      // 表单和表格行操作采用探针的实际控件信息，去除不带上下文的重复快照目标。
+      const controls = probe.controls ?? [];
+      const targets = parsedTargets.targets.filter(target => !controls.some(control => control.role === target.role
+        && (control.control?.label === target.name.trim() || control.name === target.name.trim())));
+      for (const control of controls) targets.push({ ...control, id: `t${parsedTargets.targets.length + targets.length + 1}` });
+      const targetsTruncated = parsedTargets.truncated;
       const observation: Observation = {
         id,
         capturedAt: new Date().toISOString(),
@@ -354,7 +409,7 @@ export function createBrowserPort(
         targets,
         capture: { probeFailed: probeError !== undefined, textTruncated: probe.textTruncated, targetsTruncated, rowsTruncated: probe.rowsTruncated },
         evidence: [
-          { id: `${id}-targets`, kind: 'page', source: 'snapshot-targets', actual: targets.map(({ role, name, ref }) => ({ role, name, ref })) },
+          { id: `${id}-targets`, kind: 'page', source: 'snapshot-targets', actual: targets.map(({ role, name, ref, value, checked, context, href, visible }) => ({ role, name, ref, value, checked, context, href, visible })) },
           { id: `${id}-url`, kind: 'page', source: 'url', actual: url },
           { id: `${id}-text`, kind: 'page', source: 'body-text', actual: probe.text },
           { id: `${id}-rows`, kind: 'page', source: 'table-rows', actual: probe.rows },
@@ -380,12 +435,35 @@ export function createBrowserPort(
       const target = (targetId: string): ObservationTarget => {
         const found = observation.targets.find(item => item.id === targetId);
         if (!found) throw new Error(`目标 ${targetId} 不在观测 ${observation.id} 中`);
+        if (found.control) {
+          const current = parseProbeOutput(agent.evaluate(PROBE_SCRIPT.replace('__VISUAL__', 'false'))).controls
+            ?.filter(item => item.control?.selector === found.control!.selector);
+          if (current?.length !== 1 || current[0].role !== found.role || current[0].name !== found.name
+            || current[0].ref !== found.ref || current[0].value !== found.value || current[0].checked !== found.checked) {
+            throw new Error('控件或所属记录已变化，需重新观测');
+          }
+          if (!current[0].visible) throw new Error('控件当前不可见，不能操作');
+        }
         return found;
       };
       switch (action.type) {
         case 'open': return open(action.url);
         case 'click': return agent.click(target(action.targetId).ref).trim();
-        case 'fill': return agent.fill(target(action.targetId).ref, action.value).trim();
+        case 'fill': {
+          const found = target(action.targetId);
+          if (found.control && found.role === 'spinbutton') {
+            // 整段选中后直接替换，不先写入空值；任一命令失败都交回执行器停止，不自动重发。
+            agent.scrollIntoView(found.control.selector);
+            target(action.targetId);
+            agent.focus(found.control.selector);
+            const focused = agent.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(found.control.selector)})`).trim();
+            if (JSON.parse(focused) !== true) throw new Error('输入框未获得焦点，停止填写');
+            agent.press('Home');
+            agent.press('Shift+End');
+            return agent.insertText(action.value).trim();
+          }
+          return agent.fill(found.control?.selector ?? found.ref, action.value).trim();
+        }
         case 'press':
           if (!ALLOWED_KEYS.has(action.key)) throw new Error(`不支持的按键：${action.key}`);
           return agent.press(action.key).trim();

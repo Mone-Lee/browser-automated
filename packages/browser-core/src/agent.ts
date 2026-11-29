@@ -395,9 +395,10 @@ export class BrowserAgent {
     return this.evaluate('window.location.reload()');
   }
 
-  /** 通过 ref 点击元素，例如 snapshot 结果中的 e5。 */
-  click(ref: string): string {
-    return this.run(['click', `@${ref.replace(/^@/, '')}`]);
+  /** 通过快照引用或宿主已校验的选择器点击元素。 */
+  click(refOrSelector: string): string {
+    const target = /^@/.test(refOrSelector) ? refOrSelector : /^[a-z]\d+$/i.test(refOrSelector) ? `@${refOrSelector}` : refOrSelector;
+    return this.run(['click', target]);
   }
 
   /** 通过 ref 将复选框置为选中状态，避免普通点击在状态已变化时发生反向切换。 */
@@ -405,9 +406,21 @@ export class BrowserAgent {
     return this.run(['check', `@${ref.replace(/^@/, '')}`]);
   }
 
-  /** 通过 ref 填充输入框，例如 snapshot 结果中的 e10。 */
-  fill(ref: string, value: string): string {
-    return this.run(['fill', `@${ref.replace(/^@/, '')}`, value]);
+  /** 通过快照引用或宿主已校验的选择器填写输入框。 */
+  fill(refOrSelector: string, value: string): string {
+    const target = /^@/.test(refOrSelector) ? refOrSelector : /^[a-z]\d+$/i.test(refOrSelector) ? `@${refOrSelector}` : refOrSelector;
+    return this.run(['fill', target, value]);
+  }
+
+  /** 向已聚焦且选中内容的控件插入文本，不重新点击目标破坏选区。 */
+  insertText(value: string): string {
+    return this.run(['keyboard', 'inserttext', value]);
+  }
+
+  /** 将键盘焦点放到已校验的输入目标，避免点击被固定列或浮层截获。 */
+  focus(refOrSelector: string): string {
+    const target = /^@/.test(refOrSelector) ? refOrSelector : /^[a-z]\d+$/i.test(refOrSelector) ? `@${refOrSelector}` : refOrSelector;
+    return this.run(['focus', target]);
   }
 
   /** 向当前获得焦点的元素发送按键，用于提交依赖键盘事件的输入控件。 */

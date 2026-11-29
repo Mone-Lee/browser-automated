@@ -83,6 +83,15 @@ export interface ObservationTarget {
   role?: string;
   name: string;
   visible: boolean;
+  /** 固定页面探针生成的控件定位信息；执行前重新核对，不接受模型提供的选择器。 */
+  control?: { selector: string; label: string; context: string };
+  /** 页面上实际采集的表单值，不包含密码、隐藏字段或文件内容。 */
+  value?: string;
+  checked?: boolean;
+  /** 记录控件所在行、字段等上下文，用于区分同名操作及关联业务对象。 */
+  context?: string;
+  /** 页面实际链接的地址，不从按钮名称猜测路由。 */
+  href?: string;
 }
 
 /** 采集是否完整：失败或截断时，“不存在”类结论不可信。 */

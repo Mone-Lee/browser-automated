@@ -84,12 +84,15 @@ export function describeObservation(observation: Observation): unknown {
   const text = String(evidence('body-text') ?? '');
   const rows = (evidence('table-rows') as unknown[] | undefined) ?? [];
   const tabs = (evidence('tab-states') as unknown[] | undefined) ?? [];
+  // 同一商品行可能包含多个操作及输入框；上下文只传一次，避免重复行文本撑爆判定服务输入。
+  const contexts = [...new Set(observation.targets.flatMap(item => item.context ? [item.context] : []))];
   return {
     observationId: observation.id,
     url: observation.url,
     capture: { ...observation.capture, textTruncated: observation.capture.textTruncated || text.length > 6000, rowsTruncated: observation.capture.rowsTruncated || rows.length > 40 },
     // 静态单元格和空节点已由正文、表格提供，不重复灌入模型；宿主仍保留全部目标用于门禁。
-    targets: observation.targets.filter(item => item.name.trim() && !['generic', 'row', 'cell', 'columnheader', 'LabelText', 'Iframe', 'image'].includes(item.role ?? '')).map(({ id, role, name }) => ({ id, role, name })),
+    targets: observation.targets.filter(item => item.name.trim() && !['generic', 'row', 'cell', 'columnheader', 'LabelText', 'Iframe', 'image'].includes(item.role ?? '')).map(({ id, role, name, control, value, checked, context, href, visible }) => ({ id, role, name: control?.label ?? name, value, checked, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
+    rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
     pageText: text.length > 6000 ? `${text.slice(0, 6000)}…（已截断）` : text,
     tableRows: rows.slice(0, 40),
     tableStructure: evidence('table-structure'),
