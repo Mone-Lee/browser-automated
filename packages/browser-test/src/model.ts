@@ -97,6 +97,7 @@ export function describeObservation(observation: Observation): unknown {
     tableRows: rows.slice(0, 40),
     tableStructure: evidence('table-structure'),
     tabStates: tabs,
+    navigationHistory: evidence('navigation-history'),
     evidenceIds: observation.evidence.map(item => item.id),
   };
 }

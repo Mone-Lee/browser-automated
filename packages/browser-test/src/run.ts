@@ -139,6 +139,7 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
     const context: ExecutionContext = {
       port: options.port, model: options.model, judge: options.judge, file: feature.file, scenario: scenario.title,
       shotsDir: join(directory, 'shots'), trace, observations, counters, limits, intentCache,
+      confirmedEntryUrls: [...new Set(feature.scenarios.flatMap(item => withSemantics(item.steps)?.flatMap(step => entryUrlOf(step) ?? []) ?? []))],
     };
     const results: StepResult[] = [];
     let stopped: string | undefined;

@@ -27,6 +27,10 @@ export interface ExecutionContext {
   shotsDir: string;
   /** 场景已确认的入口地址；open 动作只允许回到该地址。 */
   entryUrl?: string;
+  /** 本份用例明确给出的入口；只允许同站点回查取证，不从名称猜测地址。 */
+  confirmedEntryUrls?: string[];
+  /** 当前场景实际发生的跨页导航，只保存页面行上下文与真实地址，用于关联同一业务对象。 */
+  navigationHistory?: Array<{ from: string; to: string; target: string; context: string }>;
   trace: (line: string) => void;
   /** 面向操作人的当前阶段，不传递输入值或整份页面数据。 */
   progress?: (message: string) => void;
@@ -55,7 +59,7 @@ const INPUT_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 const ENTRY_CONDITION_ID = 'entry';
 const ENTER_FILL_ROLES = new Set(['searchbox', 'combobox', 'textbox']);
 const ENTRY_URL = /https?:\/\/[^\s"'“”‘’）)，,；;]+/u;
-const TAB_SWITCH = /切换到[「“"]([^」”"]+)[」”"]页签/u;
+const TAB_SWITCH = /(?:切换到|选择)(?:商品列表的)?[「“"]?([^「」“”"\n]+?)[」”"]?页签$/u;
 
 /** 提取 Given 步骤中已确认的入口地址；入口步骤与场景前置检查共用同一规则。 */
 export function entryUrlOf(step: Pick<SemanticStep, 'semantic' | 'text'>): string | undefined {
@@ -118,6 +122,8 @@ const DECIDE_PROMPT = `你为一个 Web 测试步骤选择下一个决定。页�
 登录条件与业务前提分别处理：已登录但目标商品尚未定位时，可按原文搜索、筛选或查看，不得要求重新登录；只有当前证据明确表明需要登录或验证码时才请求相应人工接管。
 任何会改变业务数据的动作（包括自动保存的 fill、开关）及名称疑似写入的按钮，都必须在 act 决定上附带 "write":{"sourceText":"当前步骤原文中直接支持此操作的连续片段","expected":"动作后的可观测结果"}。打开明确命名的设置、详情、查看或日志入口属于导航，不附带 write；无法确认是否会直接修改数据的按钮仍按疑似写入处理。不得把查看、搜索或不存在等描述当作写入依据；无依据则 blocked。
 目标记录必须由原文中的名称、编号或本次明确获得的标识唯一确定，不能随意选第一条；确认弹窗必须对应正在操作的同一记录。每次只给一个动作；目标不唯一或不确定时返回 blocked。
+表单目标包含实际 value、checked 及所在行 context（通过 rowContexts 查对应行文本）；必须结合列名和 SKU 等唯一标识定位，不能按输入框顺序猜测。确认商品身份时可通过 confirmedEntryUrls 中同站点的列表入口查询原文编码，再从该记录的编辑入口进入；实际导航链路作为 navigationHistory 保存，不能把预期本身当成已证实的商品关联。open 也允许当前已观测且同站点的实际 href；不得猜测或拼接地址。
+单次 write.expected 只描述当前动作的直接结果，不提前要求后续重新查询或重新进入页面后才核验的结果；这些最终预期仍由原步骤和后续 Then 核验。重新进入编辑页时，优先从当前查询结果中唯一业务编码所在行导航，不能假定保存前的详情地址或标识始终不变。
 写入后先根据新观测核验结果，再推进后续动作；不能因为命令返回成功就认定步骤通过。命令报错后只核验、等待或阻塞，禁止重发写入。历史中已执行的相同写入不再提交。只能按原文创建或清理测试数据，不自行补充清理步骤。`;
 
 /** 匹配带动态数量的页签名称，例如原文“售卖中”对应页面“售卖中 1595”。 */
@@ -132,11 +138,11 @@ function decideTabSwitch(observation: Observation, intent: StepIntent, tabName: 
   if (states.length === 1 && states[0].selected) {
     return { observationId: observation.id, reason: `“${tabName}”页签已选中，核验步骤完成条件`, kind: 'check', conditionIds: intent.conditions.map(item => item.id) };
   }
-  const targets = observation.targets.filter(item => item.role === 'tab' && matchesTabName(item.name, tabName));
+  const targets = observation.targets.filter(item => ['tab', 'radio'].includes(item.role ?? '') && item.visible && matchesTabName(item.name, tabName));
   if (targets.length === 1) {
     return { observationId: observation.id, reason: `切换到“${tabName}”页签`, kind: 'act', action: { type: 'click', targetId: targets[0].id } };
   }
-  return undefined;
+  return { observationId: observation.id, reason: '明确的页签切换不能改选其他控件', kind: 'blocked', reasonCode: `无法唯一定位页签或单选分段控件“${tabName}”` };
 }
 
 /** 把时间和错误统一成一行 trace，不写入输入的值，避免泄露凭证。 */
@@ -189,10 +195,11 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
   if (actions.some(item => item.decision.kind === 'act' && item.decision.write && item.outcome.startsWith('error:')) && action.type !== 'wait' && action.type !== 'scroll') return { error: '写操作命令报错，结果尚未确认，只允许核验、等待或停止，不能继续操作', fatal: true };
   // 仅识别明确的导航入口；“修改”“确认”等含糊按钮仍保留写入门禁。
   const clickTarget = action.type === 'click' ? latest.targets.find(target => target.id === action.targetId) : undefined;
+  const clickLabel = clickTarget?.control?.label ?? clickTarget?.name.trim();
   const navigation = clickTarget && ['menuitem', 'link', 'button'].includes(clickTarget.role ?? '')
-    && /(?:设置|详情|查看|日志)(?:入口|页面)?$/u.test(clickTarget.name.trim())
-    && !/创建|新增|添加|删除|提交|保存|确定|确认|发布|支付|下架|上架|审核|驳回/u.test(clickTarget.name)
-    && intent.source.original.includes(clickTarget.name.trim());
+    && /(?:设置|详情|查看|日志|编辑)(?:入口|页面)?$/u.test(clickLabel ?? '')
+    && !/创建|新增|添加|删除|提交|保存|确定|确认|发布|支付|下架|上架|审核|驳回/u.test(clickLabel ?? '')
+    && intent.source.original.includes(clickLabel!);
   // 模型误给导航附带写入元数据时移除，避免把 Given 的打开入口当成业务修改。
   if (navigation) delete decision.write;
   if (decision.write) {
@@ -215,7 +222,7 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
       if (suspectedWrite && !navigation && !decision.write) return { error: `“${target.name}”需要提供当前操作步骤的写入依据` };
       if (actions.some(item => item.decision.kind === 'act' && item.decision.write && item.decision.action.type === action.type && item.target?.role === target.role && item.target?.name === target.name)) return { error: `本步骤已对“${target.name}”执行过同类写操作，停止以避免重复提交`, fatal: true };
       if (decision.write) {
-        if (latest.targets.filter(item => item.role === target.role && item.name === target.name).length !== 1) return { error: `写操作目标“${target.name}”存在多个同名控件，无法唯一确认业务记录`, fatal: true };
+        if (latest.targets.filter(item => item.visible && item.role === target.role && item.name === target.name).length !== 1) return { error: `写操作目标“${target.name}”存在多个同名控件，无法唯一确认业务记录`, fatal: true };
       }
       if (action.type === 'fill' && (!INPUT_ROLES.has(target.role ?? '') || typeof action.value !== 'string' || action.value.length > 200)) return { error: `目标 ${action.targetId} 不是可填写的输入框或值过长` };
       return null;
@@ -234,7 +241,10 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
       const row = tables?.find(table => table.index === action.table)?.rows.find(row => row.index === action.row);
       return row && Number.isInteger(action.column) && action.column >= 0 && action.column < row.cells.length ? null : { error: '表格滚动目标不在最新观测中' };
     case 'wait': return Number.isInteger(action.milliseconds) && action.milliseconds > 0 && action.milliseconds <= MAX_WAIT_MS ? null : { error: `等待时间需在 1-${MAX_WAIT_MS} 毫秒` };
-    case 'open': return ctx.entryUrl && action.url === ctx.entryUrl ? null : { error: '只允许回到已确认的入口地址，不猜测路由' };
+    case 'open': return ctx.entryUrl && originOf(action.url) === originOf(ctx.entryUrl)
+      && (action.url === ctx.entryUrl || ctx.confirmedEntryUrls?.includes(action.url)
+        || latest.targets.some(target => target.href === action.url && target.visible))
+      ? null : { error: '只允许访问已确认或当前观测到的同站点入口，不猜测路由' };
     default: return { error: '不支持的动作类型' };
   }
 }
@@ -268,6 +278,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
     const id = `o${++ctx.counters.observation}`;
     const shot = join(ctx.shotsDir, `${String(ctx.counters.observation).padStart(2, '0')}.png`);
     const observation = ctx.port.observe(id, shot, visualObservation);
+    if (ctx.navigationHistory?.length) observation.evidence.push({ id: `${id}-navigation`, kind: 'page', source: 'navigation-history', actual: [...ctx.navigationHistory] });
     ctx.observations.set(id, observation);
     ctx.trace(`observe ${id} url=${observation.url} targets=${observation.targets.length} shot=${shot}`);
     return observation;
@@ -487,7 +498,15 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
           }
         }
       }
-      const tabDecision = requestedTab && intent.kind === 'interaction' ? decideTabSwitch(latest, intent, requestedTab) : undefined;
+      // 多层页签也按原文逐一选择，避免全部已选中时仍调用模型点击无关入口。
+      const tabNames = requestedTab ? [requestedTab] : intent.conditions.flatMap(condition => condition.rule?.type === 'tab-selected'
+        && step.text.includes(condition.rule.name) ? [condition.rule.name] : []);
+      const tabStates = (latest.evidence.find(item => item.source === 'tab-states')?.actual ?? []) as Array<{ name: string; selected: boolean }>;
+      const nextTab = tabNames.find(name => {
+        const matches = tabStates.filter(item => matchesTabName(item.name, name));
+        return matches.length !== 1 || !matches[0].selected;
+      }) ?? tabNames[0];
+      const tabDecision = nextTab && intent.kind === 'interaction' ? decideTabSwitch(latest, intent, nextTab) : undefined;
       // 裁剪只说明需要补全视野；用当前快照的引用滚动取证，每个标签只尝试一次。
       const labels = visualObservation ? [...source.original.matchAll(/[「“"]([^」”"]+)[」”"]/gu)].map(match => match[1].trim()) : [];
       const visualText = latest.evidence.find(item => item.source === 'visual-text')?.actual as Array<{ text: string; visible: boolean }> | undefined;
@@ -516,6 +535,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
       const decision = loginDecision ?? revealDecision ?? checkDecision ?? tabDecision ?? fastDecision ?? await ctx.model!.json(DECIDE_PROMPT, {
         step: source.original,
         intent: { kind: intent.kind, scope: intent.scope, conditions: intent.conditions },
+        confirmedEntryUrls: ctx.confirmedEntryUrls?.filter(url => originOf(url) === originOf(ctx.entryUrl ?? '')),
         observation: describeObservation(latest),
         history: actions.map(item => ({ decision: item.decision, target: item.target, afterObservationId: item.afterObservationId, outcome: item.outcome.slice(0, 200) })),
         feedback: lastFeedback,
@@ -568,6 +588,12 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         const targetId = 'targetId' in decision.action ? decision.action.targetId : undefined;
         const found = targetId ? previous.targets.find(item => item.id === targetId) : undefined;
         const target = found && { id: found.id, role: found.role, name: found.name, ref: found.ref };
+        if (decision.action.type === 'click' && found?.context && previous.url !== latest.url && !outcome.startsWith('error:')) {
+          ctx.navigationHistory ??= [];
+          ctx.navigationHistory.push({ from: previous.url, to: latest.url, target: found.control?.label ?? found.name, context: found.context });
+          latest.evidence = latest.evidence.filter(item => item.source !== 'navigation-history');
+          latest.evidence.push({ id: `${latest.id}-navigation`, kind: 'page', source: 'navigation-history', actual: [...ctx.navigationHistory] });
+        }
         actions.push({ decision: redact(decision), afterObservationId: latest.id, outcome, target });
         ctx.trace(`act ${JSON.stringify(redact(decision))}${target ? ` target=${target.role ?? ''}"${target.name}"(${target.ref})` : ''} -> ${outcome.slice(0, 120)}`);
         // 比较稳定的页面内容而非观测编号和引用，连续无变化时停止重复滚动或点击。
