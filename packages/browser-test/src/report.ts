@@ -1,5 +1,5 @@
 /**
- * 运行产物：把一次 run 的结果落盘为 result.json（机器可读，含动作链与证据）和 report.md（人读，失败步骤置顶）。
+ * 运行产物：把一次 run 的结果落盘为 result.json（机器可读，含动作链与证据）和 report.md（人读，汇总用例状态并列出步骤）。
  * trace.log 与 shots/ 由执行过程直接写入，这里只负责结果文件，保证每个证据编号都能在报告中找到实际观测。
  */
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -30,23 +30,11 @@ function stepLine(step: StepResult): string {
   return `- ${step.status === 'PASS' ? '✅' : step.status === 'FAIL' ? '❌' : '⛔'} ${step.status} · 第 ${step.source.line} 行 \`${step.source.original}\`${step.reason ? `：${step.reason}` : ''}`;
 }
 
-/** 渲染 report.md：失败与阻塞步骤置顶并附实际值，其后按场景列出每一步（含未执行步骤）。 */
+/** 渲染报告：按场景统计三种结果状态，再列出各场景步骤（含未执行步骤）。 */
 function renderReport(result: FeatureResult): string {
-  const lines = [`# ${result.feature}`, '', `结果：**${result.status}**　平台：${result.platform}　数据模式：${result.dataMode}（真实环境验证）`, ''];
-  if (result.authState?.length) lines.push('## 登录态', '', ...result.authState.map(line => `- ${line}`), '');
-  const problems = result.scenarios.flatMap(scenario => scenario.steps.filter((step): step is Extract<StepResult, { execution: 'executed' }> => step.execution === 'executed' && step.status !== 'PASS').map(step => ({ scenario: scenario.title, step })));
-  if (problems.length) {
-    lines.push('## 需要关注', '');
-    for (const { scenario, step } of problems) {
-      lines.push(`### ${step.status}：${scenario} · 第 ${step.source.line} 行`, '', `原文：\`${step.source.original}\``);
-      if (step.reason) lines.push(`原因：${step.reason}`);
-      for (const check of step.checks.filter(item => item.status !== 'PASS')) {
-        const evidence = result.evidence.filter(item => check.evidenceIds.includes(item.id));
-        lines.push(`- 条件 ${check.conditionId}（${check.by}，${check.status}）实际：${JSON.stringify(check.actual)}${evidence.length ? `；证据 ${evidence.map(item => item.id).join('、')}` : ''}${evidence.find(item => item.shot) ? `；截图 ${evidence.find(item => item.shot)!.shot}` : ''}`);
-      }
-      lines.push('');
-    }
-  }
+  const counts = { PASS: 0, FAIL: 0, BLOCKED: 0 };
+  for (const scenario of result.scenarios) counts[scenario.status] += 1;
+  const lines = [`# ${result.feature}`, '', `结果：**${result.status}**（用例：PASS ${counts.PASS}，FAIL ${counts.FAIL}，BLOCKED ${counts.BLOCKED}）　平台：${result.platform}　数据模式：${result.dataMode}（真实环境验证）`, ''];
   for (const scenario of result.scenarios) lines.push(`## ${scenario.title}（${scenario.status}）`, '', ...scenario.steps.map(stepLine), '');
   lines.push(`环境：入口 ${result.environment.declaredUrl ?? '未声明'}，实际 ${result.environment.actualUrl ?? '未知'}`, `复现：\`${result.rerun}\``, '');
   return lines.join('\n');
