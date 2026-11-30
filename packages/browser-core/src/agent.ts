@@ -140,7 +140,18 @@ export class BrowserAgent {
     const profile = Object.hasOwn(options, 'profile') ? options.profile ?? null : this.profile;
     const statePath = Object.hasOwn(options, 'statePath') ? options.statePath ?? null : this.statePath;
     const reuseRunningBrowser = options.reuseRunningBrowser ?? (this.reuseRunningBrowser && !profile && !statePath);
-    const browserArgs = options.browserArgs ?? this.browserArgs;
+    const browserArgs = [...(options.browserArgs ?? this.browserArgs)];
+    // 命名配置会复制到临时目录；苹果系统上的新版浏览器默认禁止副本读取原目录的加密凭据。
+    // 仅为这类导入关闭目录隔离，普通窗口与自定义配置路径保持原有保护。
+    if (process.platform === 'darwin' && profile && !/[/\\~]/u.test(profile)) {
+      const feature = 'KeychainKeyProviderUserDataDirProtection';
+      const index = browserArgs.findIndex(argument => argument.startsWith('--disable-features='));
+      if (index === -1) browserArgs.push(`--disable-features=${feature}`);
+      else {
+        const features = browserArgs[index].slice('--disable-features='.length).split(',');
+        browserArgs[index] = `--disable-features=${[...new Set([...features, feature])].join(',')}`;
+      }
+    }
     const isBrowserLaunch = args[0] === 'open' && !this.browserOpened;
     const hasBrowserLaunch = args[0] === 'open' || this.browserOpened;
     return [
