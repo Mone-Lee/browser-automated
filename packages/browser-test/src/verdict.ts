@@ -174,7 +174,7 @@ async function judgeByAi(intent: StepIntent, condition: StepCondition, observati
       if (remaining() <= 0) return fallback('AI 判定时间预算已耗尽');
       source = 'agent';
       trace(`judge agent start condition=${condition.id}${judge ? ' fallback=typesafe-failed' : ''}`);
-      raw = await model.json(AGENT_JUDGE_PROMPT, { step: intent.source.original, condition: condition.expected, observation: describeObservation(observation) }, remaining());
+      raw = await model.json(AGENT_JUDGE_PROMPT, { step: intent.source.original, condition: condition.expected, observation: describeObservation(observation, `${intent.source.original} ${condition.expected}`) }, remaining());
       trace(`judge agent success condition=${condition.id}`);
     }
     if (remaining() <= 0) return fallback('AI 判定时间预算已耗尽');

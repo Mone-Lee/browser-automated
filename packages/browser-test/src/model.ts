@@ -78,26 +78,46 @@ export async function createAgentModel(onRequest: (notice: AgentRequestNotice) =
   };
 }
 
-/** 把观测压缩成模型输入：页面内容属于不可信数据，只作为描述，不会被当作指令。 */
-export function describeObservation(observation: Observation): unknown {
+/** 按当前步骤优先保留目标，并限制整份观测描述；裁剪标记只影响模型输入，原始证据仍完整保存。 */
+export function describeObservation(observation: Observation, scope = '') {
   const evidence = (source: string) => observation.evidence.find(item => item.source === source)?.actual;
   const text = String(evidence('body-text') ?? '');
   const rows = (evidence('table-rows') as unknown[] | undefined) ?? [];
-  const tabs = (evidence('tab-states') as unknown[] | undefined) ?? [];
-  // 同一商品行可能包含多个操作及输入框；上下文只传一次，避免重复行文本撑爆判定服务输入。
-  const contexts = [...new Set(observation.targets.flatMap(item => item.context ? [item.context] : []))];
-  return {
-    observationId: observation.id,
-    url: observation.url,
-    capture: { ...observation.capture, textTruncated: observation.capture.textTruncated || text.length > 6000, rowsTruncated: observation.capture.rowsTruncated || rows.length > 40 },
-    // 静态单元格和空节点已由正文、表格提供，不重复灌入模型；宿主仍保留全部目标用于门禁。
-    targets: observation.targets.filter(item => item.name.trim() && !['generic', 'row', 'cell', 'columnheader', 'LabelText', 'Iframe', 'image'].includes(item.role ?? '')).map(({ id, role, name, control, value, checked, context, href, visible }) => ({ id, role, name: control?.label ?? name, value, checked, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
-    rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
-    pageText: text.length > 6000 ? `${text.slice(0, 6000)}…（已截断）` : text,
-    tableRows: rows.slice(0, 40),
-    tableStructure: evidence('table-structure'),
-    tabStates: tabs,
-    navigationHistory: evidence('navigation-history'),
-    evidenceIds: observation.evidence.map(item => item.id),
+  const candidates = observation.targets.filter(item => item.name.trim() && !['generic', 'row', 'cell', 'columnheader', 'LabelText', 'Iframe', 'image'].includes(item.role ?? ''));
+  const terms = [...scope.matchAll(/[「“"]([^」”"]+)[」”"]|[a-z\d_-]{3,}/giu)].map(match => match[1] ?? match[0]);
+  const phrases = [...scope.matchAll(/[\p{Script=Han}]{2,}/gu)].flatMap(match => [...match[0]].slice(1).map((char, index) => match[0][index] + char));
+  const score = (item: Observation['targets'][number]) => {
+    const label = item.control?.label ?? item.name;
+    return (scope.includes(label) ? 8 : 0) + phrases.filter(term => label.includes(term)).length * 2 + (terms.some(term => `${label} ${item.context ?? ''}`.includes(term)) ? 4 : 0) + (item.visible ? 2 : 0);
   };
+  const targets = [...candidates].sort((a, b) => score(b) - score(a));
+  // 正文初始上限 4000 字节，表格行初始上限 12 行；超过限制时优先裁剪无关目标，再裁剪表格行，最后裁剪正文。
+  let pageText = text.slice(0, 4000);
+  const tableRows = rows.slice(0, 12);
+  const capture = { ...observation.capture, textTruncated: observation.capture.textTruncated || text.length > pageText.length, rowsTruncated: observation.capture.rowsTruncated || rows.length > tableRows.length };
+  const describe = () => {
+    const contexts = [...new Set(targets.flatMap(item => item.context ? [item.context] : []))];
+    return {
+      observationId: observation.id, url: observation.url, capture,
+      targets: targets.map(({ id, role, name, control, value, checked, context, href, visible }) => ({ id, role, name: control?.label ?? name, value, checked, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
+      rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
+      pageText, tableRows,
+      // 不再重复传递完整表格布局；表格布局与行文本高度重复；需要完整布局的宿主规则仍直接使用原始观测。
+      tableStructureOmitted: Boolean(evidence('table-structure')),
+      tabStates: evidence('tab-states'), navigationHistory: evidence('navigation-history'),
+      evidenceIds: observation.evidence.map(item => item.id),
+    };
+  };
+  let result = describe();
+  // 目标、正文与表格行的总字节数不超过 8000 字节；超过时优先裁剪无关目标，再裁剪表格行，最后裁剪正文。
+  while (Buffer.byteLength(JSON.stringify(result), 'utf8') > 8000) {
+    // 先收敛无关目标，给正文和记录行留出空间，避免大列表挤掉登录及查询结果证据。
+    if (targets.length && Buffer.byteLength(JSON.stringify([result.targets, result.rowContexts]), 'utf8') > 4500) { targets.pop(); capture.targetsTruncated = true; }
+    else if (tableRows.length) { tableRows.pop(); capture.rowsTruncated = true; }
+    else if (pageText.length) { pageText = pageText.slice(0, Math.max(0, pageText.length - 1000)); capture.textTruncated = true; }
+    else if (targets.length) { targets.pop(); capture.targetsTruncated = true; }
+    else break;
+    result = describe();
+  }
+  return result;
 }

@@ -536,7 +536,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         step: source.original,
         intent: { kind: intent.kind, scope: intent.scope, conditions: intent.conditions },
         confirmedEntryUrls: ctx.confirmedEntryUrls?.filter(url => originOf(url) === originOf(ctx.entryUrl ?? '')),
-        observation: describeObservation(latest),
+        observation: describeObservation(latest, source.original),
         history: actions.map(item => ({ decision: item.decision, target: item.target, afterObservationId: item.afterObservationId, outcome: item.outcome.slice(0, 200) })),
         feedback: lastFeedback,
         remainingActions: ctx.limits.maxActions - actions.length,
