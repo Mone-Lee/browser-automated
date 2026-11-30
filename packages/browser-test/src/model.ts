@@ -105,7 +105,8 @@ export function describeObservation(observation: Observation, scope = '') {
       // 不再重复传递完整表格布局；表格布局与行文本高度重复；需要完整布局的宿主规则仍直接使用原始观测。
       tableStructureOmitted: Boolean(evidence('table-structure')),
       tabStates: evidence('tab-states'), navigationHistory: evidence('navigation-history'),
-      evidenceIds: observation.evidence.map(item => item.id),
+      // actionHistory 仅在模型输入中使用，供模型判断本步实际做过什么，避免在模型输出中重复传递完整动作记录
+      actionHistory: evidence('action-history'), evidenceIds: observation.evidence.map(item => item.id),
     };
   };
   let result = describe();

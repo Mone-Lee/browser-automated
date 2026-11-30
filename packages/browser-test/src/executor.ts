@@ -184,6 +184,11 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
   if (decision.kind === 'blocked') return typeof decision.reasonCode === 'string' && decision.reasonCode ? null : { error: '缺少 reasonCode' };
   if (decision.kind === 'handoff') return typeof decision.message === 'string' && decision.message ? null : { error: '缺少接管说明' };
   if (decision.kind === 'check') {
+    // 点击门禁：步骤明确写了“点击”，本步却没有成功点击记录时，拒绝直接检查通过。因此旧查询结果不能代替查询操作
+    if (intent.semantic === 'When' && /点击|单击|双击|\bclick\b/iu.test(intent.source.original)
+      && !actions.some(item => item.decision.kind === 'act' && item.decision.action.type === 'click' && !item.outcome.startsWith('error:'))) {
+      return { error: '当前步骤明确要求点击，尚无本步成功点击记录；已有页面结果不能替代实际操作' };
+    }
     const known = new Set(intent.conditions.map(item => item.id));
     return Array.isArray(decision.conditionIds) && decision.conditionIds.length && decision.conditionIds.every(id => known.has(id)) ? null : { error: '条件编号无效' };
   }
@@ -209,6 +214,11 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
     if (!intent.source.original.includes(sourceText)) return { error: '写操作 sourceText 不属于当前 When 原文，请重新引用，不能借用其他步骤授权' };
     if (!WRITE_PATTERN.test(sourceText) && !/取消.{0,20}(?:选择|勾选)|(?:选择|勾选).{0,20}取消/u.test(sourceText)) return { error: '引用片段未明确要求写入，请引用包含修改、取消选择或保存等操作的完整原文；没有依据则停止' };
     if (typeof expected !== 'string' || !expected.trim()) return { error: '写操作缺少 expected：请说明本次原子动作完成后的可观察结果，不能仅填写最终业务结果' };
+    // 即时预期门禁：如果 write.expected 同时要求“弹窗关闭”和“商品已删除／后续查询结果”，会在提交前拒绝，要求重新决策
+    if (/(?:弹窗|对话框).{0,12}(?:关闭|消失)/u.test(expected)
+      && /(?:状态.{0,8}(?:变为|变成|更新)|已删除|查询|搜索|重新进入)/u.test(expected)) {
+      return { error: '即时写入校验混入了后续业务结果：确认弹窗的本次 expected 只描述弹窗关闭，商品状态和查询结果留给原步骤完成条件及后续 Then 核验' };
+    }
     if (action.type !== 'click' && action.type !== 'fill') return { error: '写操作只允许使用明确目标的点击或填写，不使用无目标按键提交', fatal: true };
   }
   switch (action.type) {
@@ -257,6 +267,14 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
   let deadline = started + ctx.limits.stepMs;
   const actions: ActionRecord[] = [];
   const writeChecks: CheckResult[] = [];
+  // 动作证据attachActions：把本步动作、当时的目标、执行结果及动作后观测编号加入证据。命令成功只能证明执行过，业务结果仍需页面证据。
+  const attachActions = (observation: Observation) => {
+    observation.evidence = observation.evidence.filter(item => item.source !== 'action-history');
+    if (actions.length) observation.evidence.push({
+      id: `${observation.id}-actions`, kind: 'page', source: 'action-history',
+      actual: actions.map(item => ({ decision: item.decision, target: item.target, afterObservationId: item.afterObservationId, outcome: item.outcome.slice(0, 200) })),
+    });
+  };
   let checks: CheckResult[] = [];
   let visualObservation = false;
   const finish = (status: Verdict, reason?: string): StepResult => {
@@ -278,6 +296,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
     const id = `o${++ctx.counters.observation}`;
     const shot = join(ctx.shotsDir, `${String(ctx.counters.observation).padStart(2, '0')}.png`);
     const observation = ctx.port.observe(id, shot, visualObservation);
+    attachActions(observation);
     if (ctx.navigationHistory?.length) observation.evidence.push({ id: `${id}-navigation`, kind: 'page', source: 'navigation-history', actual: [...ctx.navigationHistory] });
     ctx.observations.set(id, observation);
     ctx.trace(`observe ${id} url=${observation.url} targets=${observation.targets.length} shot=${shot}`);
@@ -595,6 +614,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
           latest.evidence.push({ id: `${latest.id}-navigation`, kind: 'page', source: 'navigation-history', actual: [...ctx.navigationHistory] });
         }
         actions.push({ decision: redact(decision), afterObservationId: latest.id, outcome, target });
+        attachActions(latest);
         ctx.trace(`act ${JSON.stringify(redact(decision))}${target ? ` target=${target.role ?? ''}"${target.name}"(${target.ref})` : ''} -> ${outcome.slice(0, 120)}`);
         // 比较稳定的页面内容而非观测编号和引用，连续无变化时停止重复滚动或点击。
         const content = (observation: Observation) => JSON.stringify([observation.url, observation.evidence.filter(item => ['body-text', 'table-rows', 'tab-states', 'scroll-positions'].includes(item.source)).map(item => [item.source, item.actual])]);
