@@ -6,7 +6,7 @@ import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { VERSION, importXMind } from '../index.js';
 import { createInterface } from 'node:readline/promises';
-import { DRAFT_RULES, readPreviewDraft, reviewPreview, listTodos, renderDraftPreview, draftFromAgentSteps, generateFeatureDraft, loadAgentSteps, loadCasesImport, validateFeatureDraft, reviewFeatureDraft, saveDirectFeatureDraft, saveFeatureDraft } from '../feature-gen.js';
+import { DRAFT_RULES, readPreviewDraft, reviewPreview, listTodos, renderDraftPreview, refreshDraftPreviewHeader, draftFromAgentSteps, generateFeatureDraft, loadAgentSteps, loadCasesImport, validateFeatureDraft, reviewFeatureDraft, saveDirectFeatureDraft, saveFeatureDraft } from '../feature-gen.js';
 import { prepareAddresses, confirmAddress } from '../feature-address.js';
 import { findPendingConfirmations, parseFeatureFile } from '../feature.js';
 import { createAgentModel } from '../model.js';
@@ -375,7 +375,7 @@ async function addresses(args: string[]): Promise<void> {
       updated.push(`    Given 本次访问地址为 ${JSON.stringify(visit.url)}`);
     } else updated.push(line);
   }
-  const next = updated.join('\n');
+  const next = refreshDraftPreviewHeader(updated.join('\n'));
   if (next !== original) await writeFile(path, next, 'utf8');
   console.log(JSON.stringify({ pending: requests.map(request => ({ id: request.id, ...request.visit, scenarios: request.scenarios.map(s => s.title), candidates: request.candidates })), confirmed: draft.scenarios.filter(s => s.visit?.url).map(s => ({ title: s.title, ...s.visit })) }, null, 2));
 }
@@ -407,7 +407,7 @@ async function todos(command: 'todos' | 'resolve', args: string[]): Promise<void
     } else if (lines[index - 1].includes('【待补充】')) throw new Error('缺失步骤不能 keep');
     lines.splice(index, 1);
   }
-  await writeFile(path, lines.join('\n'), 'utf8');
+  await writeFile(path, refreshDraftPreviewHeader(lines.join('\n')), 'utf8');
   console.log(`已更新预览：${path}`);
 }
 

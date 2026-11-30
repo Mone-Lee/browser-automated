@@ -394,9 +394,15 @@ export function listTodos(draft: FeatureDraft): { id: string; scenario: DraftSce
 /** 渲染整份草案的 Gherkin 预览，待确认项带编号；用于 --draft 旁的预览文件，不属于最终 feature。 */
 export function renderDraftPreview(draft: FeatureDraft): string {
   const ids = new Map<DraftStep, string>(listTodos(draft).map(item => [item.scenario.steps[item.index], item.id]));
-  const pending = ids.size + draft.scenarios.filter(s => s.visit && !s.visit.url).length;
-  const header = `# 草案预览（非最终 feature）：${pending ? `尚有 ${pending} 项待确认，见下方 TODO(确认 #编号)` : '无待确认项'}\n\n`;
-  return header + groupScenarios(draft).map(({ module, role, scenarios }) => featureText(draft.source, module, scenarios, ids, role)).join('\n');
+  return refreshDraftPreviewHeader('# 草案预览（非最终 feature）：\n\n'
+    + groupScenarios(draft).map(({ module, role, scenarios }) => featureText(draft.source, module, scenarios, ids, role)).join('\n'));
+}
+
+/** 以正文中的实际待确认项刷新状态标题，保留用户编辑的步骤、注释与换行。 */
+export function refreshDraftPreviewHeader(content: string): string {
+  const pending = findPendingConfirmations(content).length;
+  const status = pending ? `尚有 ${pending} 项待确认，见下方 TODO(确认 #编号)` : '无待确认项';
+  return content.replace(/^# 草案预览（非最终 feature）：[^\r\n]*/gmu, `# 草案预览（非最终 feature）：${status}`);
 }
 
 /** 展示单个待确认项所在场景的完整 Gherkin 及提问，用于逐项交互确认。 */
