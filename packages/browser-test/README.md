@@ -1,6 +1,6 @@
 # browser-test
 
-面向 Web 与微信小程序的用例驱动测试工具。支持从 XMind 测试用例、需求文档、截图及数据资料出发：读取材料、整理场景、确认 Gherkin、执行步骤并输出证据报告。
+面向 Web 与微信小程序的用例驱动测试工具。支持从 XMind 测试用例、browser-opt 保存的流程、需求文档、截图及数据资料出发：读取材料、整理场景、确认 Gherkin、执行步骤并输出证据报告。
 
 已实现 XMind 导入、Skill 入口、引导生成 Gherkin、解析与待确认项拒绝，以及单应用 Web 执行与报告首版；业务场景仍需验收。
 
@@ -92,6 +92,18 @@ TypeSafe 返回 HTTP 451 和 `not available in your region` 时，表示服务�
 CLI 每步最多 10 次动作、20 轮决策、5 分钟，时间预算包含等待 Agent；每条草案请求最多等待 5 分钟。超时、错配编号或无效回复会停止当前处理，执行阶段记为 `BLOCKED`。请求使用独占的系统临时目录，回复消费后删除，运行正常结束时清理通道。CLI 无法自行读取聊天产品中的模型会话，需要调用方按此协议提供回复。
 
 库调用方可直接实现 `ModelClient.json(system, input, timeoutMs)` 并委托自己的现有 AI：传给 `generateFeatureDraft(input, model)`，或通过 `runFeature` 的 `model` 选项注入。可选传入 `judge: createTypeSafeJudge()` 优先使用 TypeSafe；不传或调用失败时复用 `model` 中的当前 Agent 判定能力。库默认步骤预算仍为 60 秒，可用 `limits.stepMs` 调整；直接调用 `executeStep` 时在上下文中传入同样的 `model` 和 `judge`。
+
+### 从 browser-opt 流程生成
+
+直接读取已保存的流程，不执行流程或打开浏览器：
+
+```bash
+browser-test feature gen --workflow .browser-opt/workflows/商品查询.json --draft 商品查询
+# 也支持按 feature rules 起草后传入步骤文件，或使用 --direct
+browser-test feature gen --workflow .browser-opt/workflows/商品查询.json --steps /tmp/workflow.steps.json --direct
+```
+
+流程使用 browser-opt 的持久化 JSON 格式：`id`、`name`、`target.url`、非空 `steps` 字符串数组、`createdAt`、`updatedAt`；`id` 与 JSON 文件名一致，旧版 `version: 2` 兼容。一个流程作为一个完整场景，标题为 `name`、模块路径为 `[]`，原始步骤按序交给当前 Agent 区分前提、操作与验证点。程序保留来源绝对路径，直接沿用 `target.url`，不猜测后续路由。`--steps` 与文件通道共用规则版本、数据审查和来源校验；缺失明确预期仍保留待确认项，不生成成功结论。窗口运行设置不作为业务步骤。草案审阅、地址管理及直接生成规则与其他来源相同，最终文件名追加流程来源后缀，原始流程文件保持原样。
 
 ### 使用步骤文件生成
 
@@ -201,7 +213,7 @@ browser-test feature gen --review cases --overwrite --yes
 
 `--review` 会在终端展示差异，不额外写入 diff 文件。已有文件默认只展示差异且不覆盖；显式传入 `--merge` 时保留已有同名场景并追加缺失场景，传入 `--overwrite` 时以本次审阅内容整体覆盖。两种策略都必须配合 `--review`，并在确认后加 `--yes` 才会写入。首次创建仍使用排他写入避免并发覆盖。
 
-`--cases <用例 JSON>` 可替代 `--xmind`（三者 `--xmind`/`--cases`/`--review` 恰选其一），用法与 `--draft`、`--review` 相同；JSON 中标注“需确认”的内容会生成待确认项，`file` 作为来源。
+`--cases <用例 JSON>` 可替代 `--xmind`（`--xmind`/`--cases`/`--workflow`/`--review` 恰选其一），用法与 `--draft`、`--review` 相同；JSON 中标注“需确认”的内容会生成待确认项，`file` 作为来源。
 
 草案格式为 `{ source, scenarios: [{ title, modulePath, priority?, steps: [{ keyword, text, todo? }] }] }`。这是生成阶段的审阅协议，不是第 4 步的 Gherkin 解析器。语义忠实度需人工核对；AI 输出错误或不完整时返回 2，不回退为伪造结果。
 

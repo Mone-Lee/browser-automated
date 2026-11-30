@@ -8,7 +8,7 @@ Web 应用与微信小程序测试用例以 XMind 维护，开发联调和问题
 
 `browser-test` 的起点是：**用户提供 XMind 用例、局部用例图片，或需求文档、截图及数据资料**。先读取材料并确认用例，再执行并输出报告，不要求访问业务仓库或准备项目配置。已有 `.feature` 也可以直接审阅或执行。
 
-- XMind 由 CLI 导入；需求文档、截图及数据资料由 Agent 读取并整理为统一用例 JSON，经 `feature gen --cases` 进入相同的生成与确认流程。CLI 不直接解析这些原始附件。
+- XMind 由 CLI 导入；browser-opt 保存的流程 JSON 通过 `feature gen --workflow` 导入为完整场景，保留原序和来源，直接沿用 `target.url`，由当前 Agent 区分前提、操作与验证点，不执行流程；需求文档、截图及数据资料由 Agent 读取并整理为统一用例 JSON，经 `feature gen --cases` 进入相同的生成与确认流程。CLI 不直接解析这些原始附件。
 - 运行时由 AI 解释步骤，当前 Web 通过 agent-browser 操作和观测；后续小程序计划通过微信开发者工具 `wechatide` 接入。
 - 确定性规则优先判定，AI 只负责动作选择和规则无法覆盖的局部语义判断；证据不足一律 BLOCKED。
 
@@ -678,6 +678,7 @@ browser-test xmind list --xmind cases.xmind --json
 browser-test feature rules
 browser-test feature gen --xmind cases.xmind --draft cases.gateway
 browser-test feature gen --cases /tmp/cases.import.json --steps /tmp/cases.steps.agent.json --draft cases.agent
+browser-test feature gen --workflow .browser-opt/workflows/商品查询.json --draft 商品查询
 browser-test feature addresses cases.agent
 browser-test feature todos cases.agent
 browser-test feature gen --review cases.agent

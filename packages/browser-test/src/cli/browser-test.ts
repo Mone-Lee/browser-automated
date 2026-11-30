@@ -6,7 +6,7 @@ import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { VERSION, importXMind } from '../index.js';
 import { createInterface } from 'node:readline/promises';
-import { DRAFT_RULES, readPreviewDraft, reviewPreview, listTodos, renderDraftPreview, refreshDraftPreviewHeader, draftFromAgentSteps, generateFeatureDraft, loadAgentSteps, loadCasesImport, validateFeatureDraft, reviewFeatureDraft, saveDirectFeatureDraft, saveFeatureDraft } from '../feature-gen.js';
+import { DRAFT_RULES, readPreviewDraft, reviewPreview, listTodos, renderDraftPreview, refreshDraftPreviewHeader, draftFromAgentSteps, generateFeatureDraft, loadAgentSteps, loadCasesImport, loadWorkflowImport, validateFeatureDraft, reviewFeatureDraft, saveDirectFeatureDraft, saveFeatureDraft } from '../feature-gen.js';
 import { prepareAddresses, confirmAddress } from '../feature-address.js';
 import { findPendingConfirmations, parseFeatureFile } from '../feature.js';
 import { createAgentModel } from '../model.js';
@@ -22,8 +22,9 @@ const help = `browser-test ${VERSION}
   browser-test xmind list --xmind <文件> [--json]
   browser-test feature gen --xmind <文件> [--draft <草案名>]
   browser-test feature gen --cases <用例 JSON> [--draft <草案名>]
-  browser-test feature gen --xmind <文件>|--cases <用例 JSON> --steps <步骤 JSON> --draft <草案名>
-  browser-test feature gen --xmind <文件>|--cases <用例 JSON> [--steps <步骤 JSON>] --direct
+  browser-test feature gen --workflow <流程 JSON> [--steps <步骤 JSON>] [--draft <草案名> | --direct]
+  browser-test feature gen --xmind <文件>|--cases <用例 JSON>|--workflow <流程 JSON> --steps <步骤 JSON> --draft <草案名>
+  browser-test feature gen --xmind <文件>|--cases <用例 JSON>|--workflow <流程 JSON> [--steps <步骤 JSON>] --direct
   browser-test feature gen --review <草案名> [--merge | --overwrite] [--yes]
   browser-test feature addresses <草案名> [--id <编号> --url <完整地址> --application <应用> --page <页面> --environment <环境>]
   browser-test feature rules
@@ -36,6 +37,7 @@ const help = `browser-test ${VERSION}
 生成的 Gherkin 写入当前执行目录的 .browser-test/features/，运行产物写入 .browser-test/artifacts/；目录不存在时自动创建。--json 将完整结果输出到标准输出，不写文件。
 feature gen 默认支持逐项交互确认；--draft 在 .browser-test/features/ 写入作为唯一内容来源的预览；--direct 一次性创建可整文件编辑的 Gherkin。
 --cases 读取与 xmind list --json 同构的 JSON（如 Agent 从需求文档、截图及数据资料整理的结果；不直接读取原始附件）。
+--workflow 直接读取 browser-opt 保存的流程 JSON，保留完整步骤顺序和 target.url，按相同规则起草、审阅，不执行流程。
 草案由调用方当前 Agent 起草：默认通过 agent-request 请求文件逐条协作，也可按 feature rules 起草步骤 JSON 后用 --steps 传入。
 生成、步骤解释与动作决策不需要额外模型密钥。审阅无需 AI。
 --draft 写出 <草案>.preview.feature（Gherkin 预览，待确认项带编号）；todos 以 Gherkin 上下文逐项展示待确认项，resolve 每次处理一项并刷新预览。
@@ -157,11 +159,11 @@ async function generate(args: string[]): Promise<void> {
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     const isFlag = ['--yes', '--direct', '--merge', '--overwrite'].includes(key);
-    if (!['--xmind', '--cases', '--steps', '--out', '--draft', '--review', '--yes', '--direct', '--merge', '--overwrite'].includes(key) || key in options
+    if (!['--xmind', '--cases', '--workflow', '--steps', '--out', '--draft', '--review', '--yes', '--direct', '--merge', '--overwrite'].includes(key) || key in options
       || (!isFlag && (!args[i + 1] || args[i + 1].startsWith('--')))) throw new Error(`无效或重复参数：${key}`);
     options[key] = isFlag ? 'true' : args[++i];
   }
-  if ([options['--xmind'], options['--cases'], options['--review']].filter(Boolean).length !== 1) throw new Error('--xmind、--cases 与 --review 三选一');
+  if ([options['--xmind'], options['--cases'], options['--workflow'], options['--review']].filter(Boolean).length !== 1) throw new Error('--xmind、--cases、--workflow 与 --review 四选一');
   if ([options['--draft'], options['--review'], options['--direct']].filter(Boolean).length > 1 || (options['--yes'] && !options['--review'])) throw new Error('--draft、--review 与 --direct 互斥，--yes 仅用于审阅');
   if (options['--merge'] && options['--overwrite']) throw new Error('--merge 与 --overwrite 互斥');
   if ((options['--merge'] || options['--overwrite']) && !options['--review']) throw new Error('--merge 与 --overwrite 仅用于 --review');
@@ -413,7 +415,7 @@ async function todos(command: 'todos' | 'resolve', args: string[]): Promise<void
 
 /** 有 --steps 时读取当前 Agent 的步骤文件，否则通过本地通道请求当前 Agent 逐条起草。 */
 async function buildDraft(options: Record<string, string>): Promise<FeatureDraft> {
-  const input = options['--cases'] ? await loadCasesImport(options['--cases']) : options['--xmind'];
+  const input = options['--workflow'] ? await loadWorkflowImport(options['--workflow']) : options['--cases'] ? await loadCasesImport(options['--cases']) : options['--xmind'];
   if (options['--steps']) return draftFromAgentSteps(input, await loadAgentSteps(options['--steps']));
   const model = await createAgentModel(notice => console.log(JSON.stringify(notice)));
   try { return await generateFeatureDraft(input, model); } finally { await model.close(); }
