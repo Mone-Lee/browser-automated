@@ -1,5 +1,5 @@
 /**
- * monorepo 发版入口，按目标发布自包含的 CLI package。
+ * 仅从干净的已提交源码发布目标包，统一编排检查、版本提交和发布。
  */
 import { execSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -168,28 +168,14 @@ function publishPackage(target) {
   run(`npm publish -w ${packageInfo.name} --registry=${NPMJS_REGISTRY}`);
 }
 
-function hasStagedOrWorkingChanges() {
-  try {
-    execSync('git diff --quiet && git diff --cached --quiet', { stdio: 'ignore' });
-    return false;
-  } catch {
-    return true;
+/** 发布和预演都拒绝未提交的改动，避免暂存区、工作区或未跟踪文件混入发布包。 */
+function ensureCommittedSource() {
+  const changes = runCapture('git status --porcelain --untracked-files=normal');
+  if (changes) {
+    console.error('\n发布已停止：只能基于已提交的源码发版，请先提交或另行保存以下改动：');
+    console.error(changes);
+    process.exit(1);
   }
-}
-
-function commitCurrentChangesIfNeeded(dryRun) {
-  if (!hasStagedOrWorkingChanges()) {
-    console.log('\nNo local changes to commit before release.');
-    return;
-  }
-
-  if (dryRun) {
-    console.log('\nDry run: skipping pre-release git commit.');
-    return;
-  }
-
-  run('git add -A');
-  run('git commit -m "chore: prepare release"');
 }
 
 function commitAndTagRelease(targets, dryRun) {
@@ -198,8 +184,8 @@ function commitAndTagRelease(targets, dryRun) {
     return;
   }
 
-  run('git add package.json package-lock.json packages/*/package.json');
-  run('git commit -m "release: publish browser packages"');
+  const versionFiles = ['package-lock.json', ...targets.map(target => `${PACKAGE_BY_TARGET[target].dir}/package.json`)];
+  run(`git commit --only ${versionFiles.join(' ')} -m "chore(release): publish browser packages"`);
 
   for (const target of targets) {
     const version = readVersion(target);
@@ -215,9 +201,9 @@ console.log(`Release target: ${target}`);
 console.log(`Release type: ${releaseType}`);
 console.log(`Packages: ${releaseTargets.map((item) => PACKAGE_BY_TARGET[item].name).join(', ')}`);
 
+ensureCommittedSource();
 ensureNpmPublishPreflight(dryRun);
 run('npm run typecheck');
-commitCurrentChangesIfNeeded(dryRun);
 
 for (const releaseTarget of releaseTargets) {
   bumpPackageVersion(releaseTarget, releaseType, dryRun);
