@@ -3,7 +3,7 @@
  * 执行器通过 BrowserPort 重新观测切换后的页面；业务门禁与用例判定仍由执行器负责。
  */
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, rmSync, statSync } from 'node:fs';
 import { authStateDirectory, isLoginLikeSnapshot, loadAuthState, resolveBrowserAuthState, saveAuthenticatedHandoffState, saveAuthState } from '#browser-core/auth-state';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,6 +13,8 @@ import { createInterface } from 'node:readline/promises';
 import { createBrowserAgent, type BrowserAgent, type BrowserAgentFactory } from '#browser-core/agent';
 import { createManagedBrowserSessions } from '#browser-core/managed-session';
 import type { AtomicAction, Observation, ObservationTarget, TableView } from './types.js';
+import { withImageUploadFiles } from './image-upload.js';
+import { findUploadTarget } from './control-actions.js';
 
 export interface BrowserPort {
   /** 采集一次观测；shotPath 给出时同时截图。 */
@@ -20,7 +22,7 @@ export interface BrowserPort {
   /** 只读检查页面加载标识，不采集快照或截图；未识别到标识不代表业务条件成立。 */
   isLoading?(): boolean;
   /** 执行一个已通过门禁的动作，返回命令输出摘要。 */
-  act(action: AtomicAction, observation: Observation): string;
+  act(action: AtomicAction, observation: Observation, timeoutMs?: number): string | Promise<string>;
   /** 暂停自动执行等待人工操作；返回 false 表示无法接管（无头模式或已取消）。 */
   handoff(message: string): Promise<boolean>;
   /** 在打开已确认入口前选择并加载登录态；按站点隔离运行会话。 */
@@ -139,13 +141,15 @@ const PROBE_SCRIPT = `(() => {
     }
     return true;
   };
-  // 原生单选框可能透明隐藏；只采集实际关联且可见的 label，不把任意祖先当作点击目标。
-  const controls = Array.from(document.querySelectorAll('input, textarea, select, [role="radio"], tr button, tr a, [role="row"] [role="button"], a[href]')).flatMap(element => {
+  // 原生单选框和文件输入可能隐藏；仅通过关联标签或上传区域确认可操作性。
+  const controls = Array.from(document.querySelectorAll('input, textarea, select, [role="radio"], .ant-upload-select, .el-upload, tr button, tr a, [role="row"] [role="button"], a[href]')).flatMap(element => {
     const type = (element.getAttribute('type') || '').toLowerCase();
-    if (['hidden', 'password', 'file'].includes(type)) return [];
-    const role = element.getAttribute('role') || (element.matches('a') ? 'link' : element.matches('button') ? 'button' : element.matches('select') ? 'combobox' : type === 'radio' || type === 'checkbox' ? type : type === 'number' ? 'spinbutton' : type === 'search' ? 'searchbox' : 'textbox');
+    if (['hidden', 'password'].includes(type)) return [];
+    const role = type === 'file' ? 'file' : element.getAttribute('role') || (element.matches('a') ? 'link' : element.matches('button, .ant-upload-select, .el-upload') ? 'button' : element.matches('select') ? 'combobox' : type === 'radio' || type === 'checkbox' ? type : type === 'number' ? 'spinbutton' : type === 'search' ? 'searchbox' : 'textbox');
     const labels = Array.from(element.labels || []);
-    const clickElement = ['radio', 'checkbox'].includes(role) && !displayed(element) ? labels.find(displayed) : element;
+    const uploadArea = type === 'file' ? element.closest('.ant-upload, .el-upload, [data-upload], [role="button"]') || labels.find(displayed) || element.parentElement : null;
+    let uploadScope = uploadArea && (uploadArea.closest('.ant-upload-wrapper, .ant-upload-picture-card-wrapper') || uploadArea.parentElement);
+    const clickElement = type === 'file' ? uploadArea : ['radio', 'checkbox'].includes(role) && !displayed(element) ? labels.find(displayed) : element;
     const row = element.closest('tr, [role="row"]');
     const cell = element.closest('td, [role="cell"], [role="gridcell"]');
     const table = row && row.closest('table, [role="table"], [role="grid"]');
@@ -158,17 +162,54 @@ const PROBE_SCRIPT = `(() => {
       if (new Set(matches.map(header => JSON.stringify(header.map(item => clean(item.innerText))))).size === 1) headers = matches[0];
       break;
     }
+    const formItem = element.closest('.ant-form-item, .el-form-item, fieldset');
+    const field = clean(formItem?.querySelector('label, legend')?.innerText);
+    const group = cell || formItem;
+    // 自定义组件可能连同组件库包装层一起替换为预览；向外保留单槽位容器，不跨入其他上传槽位。
+    if (group && uploadScope) {
+      while (uploadScope.parentElement && uploadScope.parentElement !== group
+        && uploadScope.parentElement.querySelectorAll('input[type="file"]').length === 1
+        && !uploadScope.parentElement.matches('form, body')) uploadScope = uploadScope.parentElement;
+    }
+    const disabled = element.disabled === true || element.getAttribute('aria-disabled') === 'true';
     const column = cell && headers.length === cells.length ? clean(headers[cells.indexOf(cell)]?.innerText) : '';
     const context = row ? clean(row.innerText) : '';
-    const label = clean(element.getAttribute('aria-label') || labels.map(item => item.innerText).join(' ') || (['button', 'link', 'radio'].includes(role) ? element.innerText : '') || column || element.getAttribute('placeholder') || '');
+    const uploadLabel = uploadArea && clean(uploadArea.innerText || uploadArea.getAttribute('aria-label'));
+    const fieldLabel = type === 'file' && field;
+    const label = clean(element.getAttribute('aria-label') || labels.map(item => item.innerText).join(' ') || (type === 'file' ? [fieldLabel, column, uploadLabel].filter(Boolean).join(' / ') : '') || (['button', 'link', 'radio'].includes(role) ? element.innerText : '') || column || field || element.getAttribute('placeholder') || '');
     const identity = headers.flatMap((header, index) => /编号|编码|\\bID\\b/iu.test(clean(header.innerText)) && cells[index] ? [clean(cells[index].innerText)] : []).join(' ');
     const name = context ? label + '（' + (identity || context) + '）' : label;
     const selector = selectorOf(element);
-    return [{ ref: selectorOf(clickElement || element), role, name, visible: displayed(clickElement), control: { selector, label, context }, context,
+    return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, visible: displayed(clickElement), disabled, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
+      ...(type === 'file' ? { upload: {
+        scope: selectorOf(uploadScope || uploadArea || element),
+        group: selectorOf(group || uploadScope || uploadArea || element), slot: Array.from((group || uploadScope || uploadArea || element).querySelectorAll('input[type="file"]')).indexOf(element),
+        accept: element.accept, multiple: element.multiple, files: Array.from(element.files || []).map(file => file.name),
+        previews: Array.from(uploadScope?.querySelectorAll('img') || []).filter(image => displayed(image) && image.complete && image.naturalWidth > 0).map(image => image.currentSrc || image.src),
+        pending: !!uploadScope?.querySelector('.ant-upload-list-item-uploading, .el-upload-list__item.is-uploading, [aria-busy="true"]'),
+        errors: Array.from(uploadScope?.querySelectorAll('.ant-upload-list-item-error, .el-upload-list__item.is-fail, [role="alert"]') || []).map(item => clean(item.innerText || item.getAttribute('title')) || '上传失败'),
+      } } : {}),
       ...(['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(role) && 'value' in element ? { value: String(element.value) } : {}),
       ...(['radio', 'checkbox'].includes(role) ? { checked: element.getAttribute('aria-checked') === 'true' || element.checked === true } : {}),
       ...(element.matches('a[href]') ? { href: element.href } : {}) }];
   });
+
+  // 仅继续读取宿主在本次文档实际上传过的区域；输入框消失不代表上传失败，也不生成可写入的虚拟文件控件。
+  for (const tracked of __UPLOAD_REGIONS__) {
+    const scope = document.querySelector(tracked.upload.scope);
+    if (!scope || controls.some(item => item.upload?.scope === tracked.upload.scope)) continue;
+    const group = scope.closest('td, [role="cell"], [role="gridcell"], .ant-form-item, .el-form-item, fieldset');
+    if (tracked.control?.group && (!group || selectorOf(group) !== tracked.control.group)) continue;
+    const field = clean(group?.querySelector('label, legend')?.innerText);
+    if (!scope.closest('td, [role="cell"], [role="gridcell"]') && field !== (tracked.control?.field || '')) continue;
+    controls.push({ ...tracked, role: 'upload-region', ref: tracked.upload.scope, visible: displayed(scope),
+      control: { ...tracked.control, selector: tracked.upload.scope },
+      upload: { ...tracked.upload, files: [],
+        previews: Array.from(scope.querySelectorAll('img')).filter(image => displayed(image) && image.complete && image.naturalWidth > 0).map(image => image.currentSrc || image.src),
+        pending: !!scope.querySelector('.ant-upload-list-item-uploading, .el-upload-list__item.is-uploading, [aria-busy="true"]'),
+        errors: Array.from(scope.querySelectorAll('.ant-upload-list-item-error, .el-upload-list__item.is-fail, [role="alert"]')).map(item => clean(item.innerText || item.getAttribute('title')) || '上传失败'),
+      } });
+  }
 
   // 页签与单选分段控件共用选择状态证据；单选名称来自关联标签，不能只看正文中是否出现名称。
   const tabs = Array.from(document.querySelectorAll('[role="tab"]')).map((tab) => ({
@@ -266,6 +307,16 @@ export function createBrowserPort(
     namespace: 'browser-test', sessionId: sessions?.createSessionId(),
   });
   let agent = initialAgent ?? createAgent();
+  // 文件选择完成后组件仍可能读取原文件，包含裁剪和计算摘要；关闭浏览器后才能删除素材。
+  const uploadDirectories = new Set<string>();
+  const uploadRegions = new Map<string, ObservationTarget>();
+  let uploadDocumentUrl: string | undefined;
+  // 区域选择器仅来自上传前的实际探针；页面地址变化后丢弃，避免跨页面关联同一路径。
+  const probeScript = (visual = false) => {
+    const url = agent.getUrl();
+    if (url !== uploadDocumentUrl) { uploadRegions.clear(); uploadDocumentUrl = url; }
+    return PROBE_SCRIPT.replace('__VISUAL__', String(visual)).replace('__UPLOAD_REGIONS__', () => JSON.stringify([...uploadRegions.values()]));
+  };
   let origin: string | undefined;
   let savePath: string | undefined;
   let fallbackProfile: string | undefined;
@@ -368,6 +419,7 @@ export function createBrowserPort(
       }
     },
     resetEntry(url) {
+      uploadRegions.clear();
       // 空白页只用于销毁旧文档，不参与站点切换和登录态选择。
       open('about:blank');
       return open(url);
@@ -392,7 +444,7 @@ export function createBrowserPort(
       const parsedTargets = parseTargets(snapshot);
       let probe: ProbeResult = { text: '', rows: [], tabs: [], textTruncated: false, rowsTruncated: false };
       let probeError: string | undefined;
-      try { probe = parseProbeOutput(agent.evaluate(PROBE_SCRIPT.replace('__VISUAL__', String(visual)))); } catch (error) {
+      try { probe = parseProbeOutput(agent.evaluate(probeScript(visual))); } catch (error) {
         probeError = error instanceof Error ? error.message : String(error);
       }
       // 表单和表格行操作采用探针的实际控件信息，去除不带上下文的重复快照目标。
@@ -409,7 +461,7 @@ export function createBrowserPort(
         targets,
         capture: { probeFailed: probeError !== undefined, textTruncated: probe.textTruncated, targetsTruncated, rowsTruncated: probe.rowsTruncated },
         evidence: [
-          { id: `${id}-targets`, kind: 'page', source: 'snapshot-targets', actual: targets.map(({ role, name, ref, value, checked, context, href, visible }) => ({ role, name, ref, value, checked, context, href, visible })) },
+          { id: `${id}-targets`, kind: 'page', source: 'snapshot-targets', actual: targets.map(({ control, id: targetId, ...state }) => ({ ...state, id: targetId, field: control?.field })) },
           { id: `${id}-url`, kind: 'page', source: 'url', actual: url },
           { id: `${id}-text`, kind: 'page', source: 'body-text', actual: probe.text },
           { id: `${id}-rows`, kind: 'page', source: 'table-rows', actual: probe.rows },
@@ -431,24 +483,53 @@ export function createBrowserPort(
       return observation;
     },
 
-    act(action, observation) {
+    act(action, observation, timeoutMs = options.timeoutMs) {
       const target = (targetId: string): ObservationTarget => {
         const found = observation.targets.find(item => item.id === targetId);
         if (!found) throw new Error(`目标 ${targetId} 不在观测 ${observation.id} 中`);
         if (found.control) {
-          const current = parseProbeOutput(agent.evaluate(PROBE_SCRIPT.replace('__VISUAL__', 'false'))).controls
+          const current = parseProbeOutput(agent.evaluate(probeScript())).controls
             ?.filter(item => item.control?.selector === found.control!.selector);
           if (current?.length !== 1 || current[0].role !== found.role || current[0].name !== found.name
-            || current[0].ref !== found.ref || current[0].value !== found.value || current[0].checked !== found.checked) {
+            || current[0].ref !== found.ref || current[0].value !== found.value || current[0].checked !== found.checked
+            || current[0].upload?.accept !== found.upload?.accept || current[0].upload?.multiple !== found.upload?.multiple) {
             throw new Error('控件或所属记录已变化，需重新观测');
           }
-          if (!current[0].visible) throw new Error('控件当前不可见，不能操作');
+          if (!current[0].visible || current[0].disabled) throw new Error('控件当前不可见或已禁用，不能操作');
         }
         return found;
       };
       switch (action.type) {
         case 'open': return open(action.url);
         case 'click': return agent.click(target(action.targetId).ref).trim();
+        case 'upload': {
+          const targets = (action.targetIds ?? [action.targetId]).map(target);
+          if (targets.some(found => found.role !== 'file' || !found.upload || !found.control)) throw new Error('上传目标不是已观测的文件输入');
+          if (targets.length === 1 && action.urls.length > 1 && !targets[0].upload!.multiple) throw new Error('上传控件不支持多文件，请提供全部已观测槽位');
+          const deadline = Date.now() + timeoutMs;
+          return withImageUploadFiles(action.urls, targets.length === 1 ? targets[0].upload!.accept : targets.map(item => item.upload!.accept), timeoutMs, async paths => {
+            const outputs: string[] = [];
+            for (const [index, found] of targets.entries()) {
+              if (Date.now() >= deadline) throw new Error('上传时间预算已耗尽');
+              target(found.id);
+              const previewCount = findUploadTarget(parseProbeOutput(agent.evaluate(probeScript())).controls ?? [], found)?.upload?.previews.length;
+              if (previewCount === undefined) throw new Error('上传前无法确认目标区域');
+              if (found.upload?.scope) uploadRegions.set(found.upload.scope, found);
+              outputs.push(agent.upload(found.control!.selector, targets.length === 1 ? paths : [paths[index]]).trim());
+              if (targets.length === 1) break;
+              // 每个槽位完成后才推进下一个，失败后保留已上传部分并停止，不重新上传。
+              let state: ObservationTarget['upload'];
+              do {
+                await delay(500);
+                state = findUploadTarget(parseProbeOutput(agent.evaluate(probeScript())).controls ?? [], found)?.upload;
+                if (!state || state.errors.length) throw new Error(`上传槽位 ${index + 1} 无法核验或报告错误`);
+                if (!state.pending && state.previews.length > previewCount) break;
+              } while (Date.now() < deadline);
+              if (!state || state.pending || state.previews.length <= previewCount) throw new Error(`上传槽位 ${index + 1} 尚未出现新增预览，停止后续上传`);
+            }
+            return outputs.join('\n');
+          }, directory => uploadDirectories.add(directory));
+        }
         case 'fill': {
           const found = target(action.targetId);
           if (found.control && found.role === 'spinbutton') {
@@ -527,6 +608,12 @@ export function createBrowserPort(
       } finally { rl.close(); }
     },
 
-    close() { agent.close(); },
+    close() {
+      agent.close();
+      for (const directory of uploadDirectories) {
+        rmSync(directory, { recursive: true, force: true });
+        uploadDirectories.delete(directory);
+      }
+    },
   };
 }

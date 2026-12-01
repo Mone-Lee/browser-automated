@@ -99,7 +99,7 @@ export function describeObservation(observation: Observation, scope = '') {
     const contexts = [...new Set(targets.flatMap(item => item.context ? [item.context] : []))];
     return {
       observationId: observation.id, url: observation.url, capture,
-      targets: targets.map(({ id, role, name, control, value, checked, context, href, visible }) => ({ id, role, name: control?.label ?? name, value, checked, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
+      targets: targets.map(({ id, role, name, control, value, checked, disabled, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: control?.group, value, checked, disabled, upload, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
       rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
       pageText, tableRows,
       // 不再重复传递完整表格布局；表格布局与行文本高度重复；需要完整布局的宿主规则仍直接使用原始观测。

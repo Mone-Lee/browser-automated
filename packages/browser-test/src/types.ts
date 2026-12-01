@@ -84,10 +84,13 @@ export interface ObservationTarget {
   name: string;
   visible: boolean;
   /** 固定页面探针生成的控件定位信息；执行前重新核对，不接受模型提供的选择器。 */
-  control?: { selector: string; label: string; context: string };
+  control?: { selector: string; label: string; context: string; field?: string; group?: string };
   /** 页面上实际采集的表单值，不包含密码、隐藏字段或文件内容。 */
   value?: string;
   checked?: boolean;
+  disabled?: boolean;
+  /** 文件输入可隐藏；scope 关联可在输入框卸载后继续观察的上传区域，不把文件选中等同于上传成功。 */
+  upload?: { accept: string; multiple: boolean; files: string[]; previews: string[]; pending: boolean; errors: string[]; group?: string; slot?: number; scope?: string };
   /** 记录控件所在行、字段等上下文，用于区分同名操作及关联业务对象。 */
   context?: string;
   /** 页面实际链接的地址，不从按钮名称猜测路由。 */
@@ -125,6 +128,8 @@ export type AtomicAction =
   | { type: 'open'; url: string }
   | { type: 'click'; targetId: string }
   | { type: 'fill'; targetId: string; value: string }
+  /** 按原文顺序下载图片并交给已观测的文件输入；不接受本地路径或脚本。 */
+  | { type: 'upload'; targetId: string; urls: string[]; /** 多槽位时按 URL 顺序列出目标，首项须等于 targetId。 */ targetIds?: string[] }
   | { type: 'press'; key: string }
   | { type: 'scroll'; direction: 'up' | 'down' | 'left' | 'right' }
   /** 仅滚动最新观测中的元素进入视野，不点击或改变业务数据。 */
@@ -160,6 +165,8 @@ export interface ActionRecord {
   afterObservationId: string;
   outcome: string;
   target?: { id: string; role?: string; name: string; ref: string };
+  /** 多槽位动作保存所有实际写入目标，防止同一步绕过防重检查。 */
+  targets?: Array<{ id: string; role?: string; name: string; ref: string }>;
 }
 
 /** 未执行步骤单独记录执行状态及停止原因。 */
