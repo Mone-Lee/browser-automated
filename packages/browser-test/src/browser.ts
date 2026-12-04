@@ -21,6 +21,8 @@ export interface BrowserPort {
   observe(id: string, shotPath?: string, visual?: boolean): Observation;
   /** 只读检查页面加载标识，不采集快照或截图；未识别到标识不代表业务条件成立。 */
   isLoading?(): boolean;
+  /** 加载遮罩存在时仍检查登录中断，让执行器转入登录态回退，不能据此判定业务页面就绪。 */
+  isLoginRequired?(): boolean;
   /** 执行一个已通过门禁的动作，返回命令输出摘要。 */
   act(action: AtomicAction, observation: Observation, timeoutMs?: number): string | Promise<string>;
   /** 暂停自动执行等待人工操作；返回 false 表示无法接管（无头模式或已取消）。 */
@@ -437,6 +439,9 @@ export function createBrowserPort(
     isLoading() {
       return JSON.parse(agent.evaluate(LOADING_SCRIPT).trim()) === true;
     },
+    isLoginRequired() {
+      return isLoginLikeSnapshot(JSON.parse(agent.evaluate('({ url: location.href, text: document.body ? document.body.innerText : "" })').trim()));
+    },
     observe(id, shotPath, visual = false) {
       const snapshot = agent.snapshotJson();
       const url = agent.getUrl();
@@ -474,7 +479,8 @@ export function createBrowserPort(
         ],
       };
       if (pendingProfileSave && savePath && !probeError && (targets.length || probe.text.trim())
-        && !isLoginObservation(observation) && new URL(url).origin === origin) {
+        && !isLoginObservation(observation) && new URL(url).origin === origin
+        && JSON.parse(agent.evaluate(LOADING_SCRIPT).trim()) !== true) {
         pendingProfileSave = false;
         const logs: string[] = [];
         saveAuthState(agent, savePath, logs);

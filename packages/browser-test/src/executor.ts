@@ -310,16 +310,20 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
   };
   const observe = async (): Promise<Observation> => {
     progress('等待页面就绪并采集证据');
-    // 加载期间只轮询就绪标识，不反复截图或调用模型；超时不能将占位内容交给断言。
+    // 加载期间只读轮询；登录中断优先交给回退流程，普通占位内容仍不能交给断言。
     const loadingStarted = Date.now();
     const loadingDeadline = Math.min(deadline, loadingStarted + 30_000);
     let polls = 0;
     while (ctx.port.isLoading?.()) {
+      if (ctx.port.isLoginRequired?.()) {
+        ctx.trace('page-loading-interrupted: 加载期间检测到需要登录，采集证据并转入登录态核验');
+        break;
+      }
       if (Date.now() >= loadingDeadline) throw new Error('页面加载持续未完成，停止判定临时内容');
       polls += 1;
       await new Promise(resolve => setTimeout(resolve, Math.min(SETTLE_MS, loadingDeadline - Date.now())));
     }
-    if (polls) ctx.trace(`page-ready durationMs=${Date.now() - loadingStarted} polls=${polls}`);
+    if (polls) ctx.trace(`page-loading-wait durationMs=${Date.now() - loadingStarted} polls=${polls}`);
     const id = `o${++ctx.counters.observation}`;
     const shot = join(ctx.shotsDir, `${String(ctx.counters.observation).padStart(2, '0')}.png`);
     const observation = ctx.port.observe(id, shot, visualObservation);
