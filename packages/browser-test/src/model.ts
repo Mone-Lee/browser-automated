@@ -78,7 +78,10 @@ export async function createAgentModel(onRequest: (notice: AgentRequestNotice) =
   };
 }
 
-/** 按当前步骤优先保留目标，并限制整份观测描述；裁剪标记只影响模型输入，原始证据仍完整保存。 */
+/**
+ * 为模型生成受大小限制的观测副本：按当前步骤排序候选，并将重复结构路径压缩为分组编号。
+ * 原始观测、证据和执行用的真实定位路径保持不变；发生裁剪时显式标记，不能据此证明目标不存在。
+ */
 export function describeObservation(observation: Observation, scope = '') {
   const evidence = (source: string) => observation.evidence.find(item => item.source === source)?.actual;
   const text = String(evidence('body-text') ?? '');
@@ -86,12 +89,33 @@ export function describeObservation(observation: Observation, scope = '') {
   const candidates = observation.targets.filter(item => item.name.trim() && !['generic', 'row', 'cell', 'columnheader', 'LabelText', 'Iframe', 'image'].includes(item.role ?? ''));
   const terms = [...scope.matchAll(/[「“"]([^」”"]+)[」”"]|[a-z\d_-]{3,}/giu)].map(match => match[1] ?? match[0]);
   const phrases = [...scope.matchAll(/[\p{Script=Han}]{2,}/gu)].flatMap(match => [...match[0]].slice(1).map((char, index) => match[0][index] + char));
+  // 评分仅用于候选排序和超限裁剪，不代表唯一性、可点击性或动作授权；最终目标仍由当前页面证据确定。
+  // 完整名称匹配加 8 分，所属字段匹配加 12 分，优先保留当前字段，减少同名“请选择”和侧边菜单的干扰。
+  // 中文双字片段每次匹配加 2 分；提取出的关键词在名称、字段或行上下文中每命中一项加 4 分，可见性加 2 分。
+  // 关键词累计计分，使同时匹配“商品类目”和“请选择”的候选优先于只命中一个关键词的候选。
+  // 示例：步骤原文为 点击“商品类目”字段下方的“请选择”入口 时，
+  // 可见候选“商品类目 / 请选择”的字段为“商品类目”，获得字段 12 分、中文片段 10 分、关键词 8 分、可见性 2 分，共 32 分；
+  // 可见候选“供应商 / 请选择”的字段为“供应商”，只获得中文片段 4 分、关键词 4 分、可见性 2 分，共 10 分。
+  // 示例中的完整候选名称都没有连续出现在步骤原文中，因此均不获得完整名称匹配的 8 分。
   const score = (item: Observation['targets'][number]) => {
     const label = item.control?.label ?? item.name;
-    return (scope.includes(label) ? 8 : 0) + phrases.filter(term => label.includes(term)).length * 2 + (terms.some(term => `${label} ${item.context ?? ''}`.includes(term)) ? 4 : 0) + (item.visible ? 2 : 0);
+    const field = item.control?.field;
+    return (label && scope.includes(label) ? 8 : 0) + (field && scope.includes(field) ? 12 : 0) + phrases.filter(term => label.includes(term)).length * 2 + terms.filter(term => `${label} ${field ?? ''} ${item.context ?? ''}`.includes(term)).length * 4 + (item.visible ? 2 : 0);
   };
   const targets = [...candidates].sort((a, b) => score(b) - score(a));
-  // 正文初始上限 4000 字节，表格行初始上限 12 行；超过限制时优先裁剪无关目标，再裁剪表格行，最后裁剪正文。
+  // 表单分组和上传区域可能重复携带很长的结构路径，挤占观测预算并导致其他候选被裁掉。
+  // 映射表仅在本次观测描述中使用，不跨观测复用；实际动作仍以目标编号查找宿主保存的原始定位信息。
+  const paths = new Map<string, string>();
+  // 同一路径始终返回同一短编号，不同路径使用不同编号，保留分组相等关系；空路径不生成虚假的分组。
+  // 多轮裁剪重建描述时复用该映射，避免仍保留的分组在同一次描述过程中重新编号。
+  // 示例：控件分组与上传分组都是路径甲、上传区域是路径乙时，输出为 group: "g1"、upload: { group: "g1", scope: "g2" }。
+  // 模型仍能识别“属于同一字段，但区域不同”；下一次观测可能重新编号，不能把这些短编号用于跨步骤定位。
+  const pathId = (path: string | undefined) => {
+    if (!path) return undefined;
+    if (!paths.has(path)) paths.set(path, `g${paths.size + 1}`);
+    return paths.get(path);
+  };
+  // 正文先按字符串长度截取 4000，表格先取 12 行；最终整份描述再按序列化后的实际字节数收敛。
   let pageText = text.slice(0, 4000);
   const tableRows = rows.slice(0, 12);
   const capture = { ...observation.capture, textTruncated: observation.capture.textTruncated || text.length > pageText.length, rowsTruncated: observation.capture.rowsTruncated || rows.length > tableRows.length };
@@ -99,7 +123,9 @@ export function describeObservation(observation: Observation, scope = '') {
     const contexts = [...new Set(targets.flatMap(item => item.context ? [item.context] : []))];
     return {
       observationId: observation.id, url: observation.url, capture,
-      targets: targets.map(({ id, role, name, control, value, checked, disabled, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: control?.group, value, checked, disabled, upload, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
+      // 分组和区域共用同一编号表，因此上传分组与所属字段相同时仍能关联；上传元数据通过副本压缩。
+      // 不向模型传递执行用的真实选择器，也不修改原始控件；值、状态、候选编号及其他判定信息继续保留。
+      targets: targets.map(({ id, role, name, control, value, checked, disabled, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, disabled, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
       rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
       pageText, tableRows,
       // 不再重复传递完整表格布局；表格布局与行文本高度重复；需要完整布局的宿主规则仍直接使用原始观测。
