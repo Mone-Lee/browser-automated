@@ -90,6 +90,11 @@ export interface ObservationTarget {
   /** 页面上实际采集的表单值，不包含密码、隐藏字段或文件内容。 */
   value?: string;
   checked?: boolean;
+  readOnly?: boolean;
+  /** 选择状态来自组件本身，搜索框的输入值不能替代已选值。 */
+  selection?: { native: boolean; multiple: boolean; expanded: boolean; panel?: string; selected: string[] };
+  /** 选项所属的下拉面板编号，用于区分不同字段的同名选项。 */
+  optionPanel?: string;
   /** 下拉选项或级联菜单路径项的实际选中状态，不以焦点或悬停代替。 */
   selected?: boolean;
   disabled?: boolean;

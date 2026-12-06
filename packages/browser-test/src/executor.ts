@@ -258,7 +258,12 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
       if (suspectedWrite && !navigation && !decision.write) return { error: `“${target.name}”需要提供当前操作步骤的写入依据` };
       if (actions.some(item => item.decision.kind === 'act' && item.decision.write && item.decision.action.type === action.type && (action.type === 'upload' ? item.target?.ref === target.ref : item.target?.role === target.role && item.target?.name === target.name))) return { error: `本步骤已对“${target.name}”执行过同类写操作，停止以避免重复提交`, fatal: true };
       if (decision.write) {
-        if (!target.upload && latest.targets.filter(item => item.visible && item.role === target.role && item.name === target.name).length !== 1) return { error: `写操作目标“${target.name}”存在多个同名控件，无法唯一确认业务记录`, fatal: true };
+        // 同名选项只在唯一展开的所属组合框面板内比较，其他字段的同名值不能制造歧义。
+        const optionPanel = target.role === 'option' && target.optionPanel
+          && latest.targets.filter(item => item.visible && item.selection?.expanded && item.selection.panel === target.optionPanel).length === 1
+          ? target.optionPanel : undefined;
+        if (!target.upload && latest.targets.filter(item => item.visible && item.role === target.role && item.name === target.name
+          && (!optionPanel || item.optionPanel === optionPanel)).length !== 1) return { error: `写操作目标“${target.name}”存在多个同名控件，无法唯一确认业务记录`, fatal: true };
       }
       if (action.type === 'fill' && (!INPUT_ROLES.has(target.role ?? '') || typeof action.value !== 'string' || action.value.length > 200)) return { error: `目标 ${action.targetId} 不是可填写的输入框或值过长` };
       return null;

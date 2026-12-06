@@ -128,7 +128,7 @@ export function describeObservation(observation: Observation, scope = '') {
       observationId: observation.id, url: observation.url, capture,
       // 分组和区域共用同一编号表，因此上传分组与所属字段相同时仍能关联；上传元数据通过副本压缩。
       // 不向模型传递执行用的真实选择器，也不修改原始控件；值、状态、候选编号及其他判定信息继续保留。
-      targets: targets.map(({ id, role, name, control, value, checked, selected, disabled, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, selected, disabled, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
+      targets: targets.map(({ id, role, name, control, value, checked, selected, disabled, readOnly, selection, optionPanel, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, selected, disabled, readOnly, selection, optionPanel, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
       rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
       pageText, tableRows,
       // 不再重复传递完整表格布局；表格布局与行文本高度重复；需要完整布局的宿主规则仍直接使用原始观测。
