@@ -220,6 +220,15 @@ const PROBE_SCRIPT = `(() => {
       ...(element.matches('a[href]') ? { href: element.href } : {}) }];
   });
 
+  // 弹窗标题独立于长正文采集；选项较多时仍能证明当前弹窗身份，不用背景入口代替弹窗。
+  const dialogs = [...document.querySelectorAll('[role="dialog"], .ant-modal, .el-dialog')].filter(displayed);
+  for (const dialog of dialogs) {
+    if (dialogs.some(other => other !== dialog && dialog.contains(other))) continue;
+    const labelled = dialog.getAttribute('aria-labelledby')?.split(/\\s+/).map(id => document.getElementById(id)?.innerText || '').join(' ');
+    const name = clean(dialog.getAttribute('aria-label') || labelled || dialog.querySelector('.ant-modal-title, .el-dialog__title, h1, h2, h3')?.innerText);
+    if (name) controls.push({ ref: selectorOf(dialog), role: 'dialog', name, visible: true });
+  }
+
   // 仅继续读取宿主在本次文档实际上传过的区域；输入框消失不代表上传失败，也不生成可写入的虚拟文件控件。
   for (const tracked of __UPLOAD_REGIONS__) {
     const scope = document.querySelector(tracked.upload.scope);

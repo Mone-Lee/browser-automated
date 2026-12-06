@@ -154,7 +154,7 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
         for (const target of described.targets) {
           if (!target.visible || !target.name.trim() || !['button', 'link', 'tab', 'menuitem', 'treeitem', 'option'].includes(target.role ?? '')) continue;
           if (observation.targets.filter(item => item.visible && item.role === target.role && item.name === target.name).length !== 1) continue;
-          if (/创建|新增|添加|编辑|修改|提交|删除|保存|确定|确认|发布|支付|下架|上架|审核|驳回|create|add|edit|update|submit|delete|remove|save|confirm|publish|pay/iu.test(target.name) && target.role !== 'tab') continue;
+          if (/创建|新增|添加|编辑|修改|提交|删除|保存|确定|确认|发布|支付|下架|上架|审核|驳回|create|add|edit|update|submit|delete|remove|save|confirm|publish|pay/iu.test(target.name.replace(/\s+/gu, '')) && target.role !== 'tab') continue;
           options[target.id] = `点击 ${target.role}「${target.name}」`;
         }
       }

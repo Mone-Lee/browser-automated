@@ -695,6 +695,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
           if (remaining() <= 0) return finish('BLOCKED', timeoutReason());
           if (aggregate(verified) !== 'PASS') return finish('BLOCKED', '写操作结果未能确认，停止后续动作且不自动重试');
         }
+        if (outcome.startsWith('error:')) lastFeedback = { actionError: outcome.slice(0, 1000), required: '依据当前观测核验错误后的状态；不得重复写入，遮挡时只操作原文要求的弹窗目标，不能反复滚动背景页面' };
         continue;
       }
 

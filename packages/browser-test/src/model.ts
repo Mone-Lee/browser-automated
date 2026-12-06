@@ -100,7 +100,10 @@ export function describeObservation(observation: Observation, scope = '') {
   const score = (item: Observation['targets'][number]) => {
     const label = item.control?.label ?? item.name;
     const field = item.control?.field;
-    return (label && scope.includes(label) ? 8 : 0) + (field && scope.includes(field) ? 12 : 0) + phrases.filter(term => label.includes(term)).length * 2 + terms.filter(term => `${label} ${field ?? ''} ${item.context ?? ''}`.includes(term)).length * 4 + (item.visible ? 2 : 0);
+    // 按钮排版可能插入空格（如“确 认”）；精确命中原文引用的名称应优先于仅匹配所属字段的入口。
+    const compactLabel = label.replace(/\s+/gu, '');
+    const quotedMatch = terms.some(term => term.replace(/\s+/gu, '') === compactLabel);
+    return (quotedMatch ? 24 : 0) + (item.role === 'dialog' && /弹窗|对话框/u.test(scope) ? 24 : 0) + (label && scope.includes(label) ? 8 : 0) + (field && scope.includes(field) ? 12 : 0) + phrases.filter(term => label.includes(term)).length * 2 + terms.filter(term => `${label} ${field ?? ''} ${item.context ?? ''}`.includes(term)).length * 4 + (item.visible ? 2 : 0);
   };
   const targets = [...candidates].sort((a, b) => score(b) - score(a));
   // 表单分组和上传区域可能重复携带很长的结构路径，挤占观测预算并导致其他候选被裁掉。
