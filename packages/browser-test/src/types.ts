@@ -62,6 +62,8 @@ export type ConditionRule =
 export interface StepCondition {
   id: string;
   expected: string;
+  /** 仅标记本步图片上传的直接完成条件；其他业务或视觉预期仍独立核验。 */
+  completion?: 'upload';
   /** 页面数据归 page；布局归 visual，使用截图；接口或数据库直接证据归 data。后两者不能附带 rule。 */
   evidenceKind: 'page' | 'data' | 'visual';
   rule?: ConditionRule;

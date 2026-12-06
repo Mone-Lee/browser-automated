@@ -85,6 +85,7 @@ rule 仅在能确定性判定时提供，类型之一：{"type":"text-present","
 只有原文明示要求数据库、接口响应或持久化结果等页面之外的直接证据时才归 data，且不要给 rule；不能因为句子包含“存在”或“商品库”就归 data。需要依据截图或布局判断的条件（例如元素并存、不遮挡）归 visual 且不要给 rule。
 描述性目标（例如“操作列”）不是页面的字面元素名称，不要生成 target-present 规则；仅在原文明示元素名称时使用名称规则。
 When 也必须拆出原文动作完成后的可观测条件，例如“切换到售卖中页签”对应“售卖中页签已选中”，不额外要求存在记录；“查看操作列”对应操作列可见。只有原文确实无法明确解释时 conditions 才返回空数组，不因当前没有页面观测而省略条件。
+When 原文明示图片 URL 上传时，对“本步对应区域出现指定数量的新增图片预览、上传完成且无错误”这一直接完成条件设置 completion:"upload"，evidenceKind 为 page，不设置 rule。其他业务、文本或视觉预期不得设置 completion，必须另列条件独立核验。
 若输入的 entryOpened 为 true，说明宿主已经打开并核验了入口地址：不要为“打开页面”单独拆条件，只拆出原文中除打开入口之外的前提（例如已登录、存在某类数据）；没有其他前提时 conditions 返回空数组。`;
 
 /** 执行前按原文批量解释并去重，避免每个步骤都等待一次宿主往返；无效项仍走逐步复核。 */
@@ -166,6 +167,8 @@ function validateIntent(raw: unknown, step: SemanticStep, entryOpened: boolean):
     ids.add(item.id);
     if (typeof item.expected !== 'string' || !item.expected.trim()) return `条件 ${item.id} 缺少原文依据`;
     if (item.evidenceKind !== 'page' && item.evidenceKind !== 'data' && item.evidenceKind !== 'visual') return `条件 ${item.id} 的证据类型无效`;
+    if (item.completion !== undefined && (item.completion !== 'upload' || step.semantic !== 'When'
+      || item.evidenceKind !== 'page' || item.rule || !/上传|\bupload\b/iu.test(step.text) || !/https?:\/\//u.test(step.text))) return `条件 ${item.id} 的上传完成标记缺少原文依据`;
     if (item.rule && item.evidenceKind !== 'page') return `条件 ${item.id} 的 ${item.evidenceKind} 证据不能附带页面规则`;
     if (item.rule) {
       const fields = RULE_FIELDS[item.rule.type as ConditionRule['type']];
@@ -705,9 +708,10 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
       progress('核验当前步骤的预期结果');
       checks = [];
       for (const condition of intent.conditions) {
-        // 仅复用文字完全一致的页面预期；其他业务、视觉条件继续独立判定。
+        // 上传完成通过显式语义关联本步真实上传记录，不依赖两次生成的预期措辞相同。
+        // 其他业务、文本和视觉条件继续独立判定，不能借用上传完成结论。
         const uploadCheck = uploadBaseline?.decision.kind === 'act' && condition.evidenceKind === 'page'
-          && condition.expected === uploadBaseline.decision.write?.expected
+          && (condition.completion === 'upload' || condition.expected === uploadBaseline.decision.write?.expected)
           ? verifyControlAction(uploadBaseline.decision, uploadBaseline.before, latest, condition) : undefined;
         checks.push(...(uploadCheck ?? await judgeConditions(intent, [condition], latest, ctx.judge, remaining(), ctx.model, ctx.trace)));
       }

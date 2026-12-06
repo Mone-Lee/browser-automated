@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Observation } from './types.js';
+import type { ActionRecord, Observation } from './types.js';
 
 /** 调用方注入现有 AI 能力；执行器只依赖结构化问答，不负责选择模型或读取生成模型密钥。 */
 export interface ModelClient {
@@ -106,7 +106,12 @@ export function describeObservation(observation: Observation, scope = '') {
       tableStructureOmitted: Boolean(evidence('table-structure')),
       tabStates: evidence('tab-states'), navigationHistory: evidence('navigation-history'),
       // actionHistory 仅在模型输入中使用，供模型判断本步实际做过什么，避免在模型输出中重复传递完整动作记录
-      actionHistory: evidence('action-history'), evidenceIds: observation.evidence.map(item => item.id),
+      // 动作目标只保留编号和名称，长定位路径不参与判定，避免挤掉当前控件状态和正文。
+      actionHistory: (evidence('action-history') as ActionRecord[] | undefined)?.map(({ target, targets, ...record }) => ({
+        ...record,
+        target: target ? { id: target.id, role: target.role, name: target.name } : undefined,
+        targets: targets?.map(item => ({ id: item.id, role: item.role, name: item.name })),
+      })), evidenceIds: observation.evidence.map(item => item.id),
     };
   };
   let result = describe();
