@@ -24,6 +24,8 @@ export interface RunOptions {
   runsDirectory: string;
   /** 复现命令中展示的 feature 路径。 */
   featureArgument: string;
+  /** 为 true 时步骤 FAIL 或 BLOCKED 后仍继续执行同场景后续步骤；默认遇到首个非 PASS 即停止。 */
+  continueOnFailure?: boolean;
   /** 每步限制；默认 10 次动作、60 秒、20 轮决策。 */
   limits?: { maxActions?: number; stepMs?: number; maxRounds?: number };
   log?: (line: string) => void;
@@ -165,7 +167,7 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
       results.push(result);
       if (result.execution === 'executed') {
         log(`${stepLabel} ${result.status === 'PASS' ? '执行成功' : result.status === 'FAIL' ? '执行失败' : '执行受阻'} ${result.status}（${(result.durationMs / 1000).toFixed(1)} 秒）${result.reason ? `：${result.reason}` : ''}`);
-        if (result.status !== 'PASS') stopped = `同场景第 ${step.line} 行${result.status === 'FAIL' ? '断言失败' : '被阻塞'}`;
+        if (result.status !== 'PASS' && !options.continueOnFailure) stopped = `同场景第 ${step.line} 行${result.status === 'FAIL' ? '断言失败' : '被阻塞'}`;
       }
     }
     declaredUrl ??= context.entryUrl;
@@ -191,7 +193,7 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
     status: overall(scenarios.map(item => item.status)),
     scenarios,
     evidence,
-    rerun: `browser-test run ${options.featureArgument}`,
+    rerun: `browser-test run ${options.featureArgument}${options.continueOnFailure ? ' --continue-on-failure' : ''}`,
   };
   await writeReport(directory, result);
   return { result, directory };

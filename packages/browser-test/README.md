@@ -30,6 +30,8 @@ browser-test run .browser-test/features/service-type-list.feature
 
 创建、编辑、删除和确认弹窗按已确认的 When 步骤执行，写入决定须记录原文依据和预期页面结果；每次写入后先核验结果，再继续后续动作。目标不唯一或写入结果无法确认时 BLOCKED，同一步骤不重复提交同名目标的同类写操作，命令报错后不自动重发。Given 不擅自创建缺失的前提数据，Then 只取证，清理数据也必须在用例中明确列出。当前范围核验依赖模型语义和控件名称规则，尚无请求层隔离或跨步骤幂等恢复。
 
+`run` 默认在同场景步骤 FAIL 或 BLOCKED 后停止后续步骤；追加 `--continue-on-failure` 则不阻塞、继续执行其余步骤，结论仍按实际结果汇总。
+
 ## 当前实现状态
 
 支持含 `content.json` 的现代 XMind ZIP 文件。旧版仅含 `content.xml` 的文件会提示使用新版 XMind 另存；损坏文件、非法节点及命令参数返回退出码 2，导入成功返回 0。

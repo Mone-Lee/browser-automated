@@ -36,7 +36,7 @@ node "<Skill目录>/scripts/browser-test.mjs" --help
 | 展示修改后的草案差异 | `feature gen --review "<草案名>"`（差异仅输出到终端） |
 | 用户确认后创建 feature | `feature gen --review "<草案名>" --yes` |
 | 合并或覆盖已有 feature | 审阅及确认命令分别追加 `--merge` 或 `--overwrite`；两者互斥 |
-| 执行 Gherkin（Web） | `run "<feature 文件>"`，可追加 `--headless`、`--profile <名称或路径>`、`--state <已有登录态文件>`、`--no-state` 或 `--keep-previous-browser`；先解析并拒绝待确认项，再在真实环境执行，步骤解释按原文批量交给当前 Agent，普通元素选择与规则外页面或截图判定优先使用 TypeSafe jev，复杂动作通过下文文件通道回复，可选配置 `TYPESAFE_API_KEY`、`TYPESAFE_DEFAULT_MODEL`；未配置或服务调用失败时，由当前 Agent 通过同一文件通道兜底判定；退出码 0=PASS、1=FAIL、2=BLOCKED 或工具错误 |
+| 执行 Gherkin（Web） | `run "<feature 文件>"`，可追加 `--headless`、`--profile <名称或路径>`、`--state <已有登录态文件>`、`--no-state` 或 `--keep-previous-browser`、`--continue-on-failure`；用户用自然语言要求“失败/受阻也不要停、不阻塞、继续执行后面步骤、步骤互相独立”时追加 `--continue-on-failure`（默认任一步骤 FAIL 或 BLOCKED 即停止同场景后续步骤）；先解析并拒绝待确认项，再在真实环境执行，步骤解释按原文批量交给当前 Agent，普通元素选择与规则外页面或截图判定优先使用 TypeSafe jev，复杂动作通过下文文件通道回复，可选配置 `TYPESAFE_API_KEY`、`TYPESAFE_DEFAULT_MODEL`；未配置或服务调用失败时，由当前 Agent 通过同一文件通道兜底判定；退出码 0=PASS、1=FAIL、2=BLOCKED 或工具错误 |
 | 查询用法或版本 | `--help` 或 `--version` |
 
 先根据用户提供的材料选择入口：XMind 使用 `--xmind`；browser-opt 保存的流程 JSON 使用 `--workflow`；需求文档、截图、粘贴文本及数据资料使用 `--cases`；已有 Gherkin 按请求审阅或执行。不因缺少 XMind 而阻塞其他输入，只有用户要求导入 XMind 却未提供文件时才询问其路径。材料不足时先整理已有内容，只询问影响场景或判定的具体缺口。导入不要求业务仓库、配置、URL 或登录；生成 Web 用例时按下文确认访问地址。`--json` 只向标准输出返回结构化结果，不在 `.browser-test/` 保存 JSON。Agent 自行写入的结构化用例 JSON 和步骤 JSON 必须放在系统临时目录，调用完成后清理；可供人审阅的 `.feature` 只写入 `.browser-test/features/`。
