@@ -118,10 +118,20 @@ export function describeObservation(observation: Observation, scope = '') {
     if (!paths.has(path)) paths.set(path, `g${paths.size + 1}`);
     return paths.get(path);
   };
-  // 正文先按字符串长度截取 4000，表格先取 12 行；最终整份描述再按序列化后的实际字节数收敛。
-  let pageText = text.slice(0, 4000);
+  // 正文按行保留命中当前步骤关键词的内容，再按原顺序补足；超限时优先丢弃无关行。
+  const keywords = [...new Set([...terms, ...phrases].map(item => item.replace(/\s+/gu, '')).filter(item => item.length >= 2))];
+  const lines = text.split('\n').map((line, index) => ({ line, index, hit: keywords.some(word => line.replace(/\s+/gu, '').includes(word)) })).filter(item => item.line.trim());
+  const joinLines = (items: typeof lines) => [...items].sort((a, b) => a.index - b.index).map(item => item.line).join('\n');
+  const keptLines: typeof lines = [];
+  let used = 0;
+  for (const item of [...lines.filter(item => item.hit), ...lines.filter(item => !item.hit)]) {
+    if (used + item.line.length + 1 > 4000) continue;
+    keptLines.push(item);
+    used += item.line.length + 1;
+  }
+  let pageText = joinLines(keptLines);
   const tableRows = rows.slice(0, 12);
-  const capture = { ...observation.capture, textTruncated: observation.capture.textTruncated || text.length > pageText.length, rowsTruncated: observation.capture.rowsTruncated || rows.length > tableRows.length };
+  const capture = { ...observation.capture, textTruncated: observation.capture.textTruncated || keptLines.length < lines.length, rowsTruncated: observation.capture.rowsTruncated || rows.length > tableRows.length };
   const describe = () => {
     const contexts = [...new Set(targets.flatMap(item => item.context ? [item.context] : []))];
     return {
@@ -149,7 +159,12 @@ export function describeObservation(observation: Observation, scope = '') {
     // 先收敛无关目标，给正文和记录行留出空间，避免大列表挤掉登录及查询结果证据。
     if (targets.length && Buffer.byteLength(JSON.stringify([result.targets, result.rowContexts]), 'utf8') > 4500) { targets.pop(); capture.targetsTruncated = true; }
     else if (tableRows.length) { tableRows.pop(); capture.rowsTruncated = true; }
-    else if (pageText.length) { pageText = pageText.slice(0, Math.max(0, pageText.length - 1000)); capture.textTruncated = true; }
+    else if (keptLines.length) {
+      // 从末尾丢弃：未命中关键词的行排在命中行之后，因此相关行最后才会被裁掉。
+      for (let dropped = 0; keptLines.length && dropped < 1000;) dropped += keptLines.pop()!.line.length + 1;
+      pageText = joinLines(keptLines);
+      capture.textTruncated = true;
+    }
     else if (targets.length) { targets.pop(); capture.targetsTruncated = true; }
     else break;
     result = describe();
