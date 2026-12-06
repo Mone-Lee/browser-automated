@@ -90,6 +90,8 @@ export interface ObservationTarget {
   /** 页面上实际采集的表单值，不包含密码、隐藏字段或文件内容。 */
   value?: string;
   checked?: boolean;
+  /** 下拉选项或级联菜单路径项的实际选中状态，不以焦点或悬停代替。 */
+  selected?: boolean;
   disabled?: boolean;
   /** 文件输入可隐藏；scope 关联可在输入框卸载后继续观察的上传区域，不把文件选中等同于上传成功。 */
   upload?: { accept: string; multiple: boolean; files: string[]; previews: string[]; pending: boolean; errors: string[]; group?: string; slot?: number; scope?: string };

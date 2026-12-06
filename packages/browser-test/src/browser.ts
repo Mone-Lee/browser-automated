@@ -158,7 +158,7 @@ const PROBE_SCRIPT = `(() => {
   // 同时采集显式按钮、组合框角色及常见下拉入口包装层，覆盖入口本身不是原生输入框的情况。
   // 合并后按元素引用去重：同一个元素命中多个选择器只处理一次；不同的包装层和内部输入框仍是不同目标。
   // 示例：一个元素同时带有组合框角色和下拉入口类名，只保留一份；若包装层内另有输入框，仍分别保留。
-  const controls = [...new Set([...document.querySelectorAll('input, textarea, select, [role="button"], [role="combobox"], .ant-select-selector, .el-select__wrapper, [role="radio"], .ant-upload-select, .el-upload, tr button, tr a, [role="row"] [role="button"], a[href]'), ...formEntries])].flatMap(element => {
+  const controls = [...new Set([...document.querySelectorAll('input, textarea, select, [role="button"], [role="combobox"], .ant-select-selector, .el-select__wrapper, [role="radio"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="treeitem"], .ant-cascader-menu-item, .el-cascader-node, .ant-upload-select, .el-upload, tr button, tr a, [role="row"] [role="button"], a[href]'), ...formEntries])].flatMap(element => {
     const type = (element.getAttribute('type') || '').toLowerCase();
     if (['hidden', 'password'].includes(type)) return [];
     // 补采入口在观测中归为按钮，使其成为点击候选；这不会修改网页角色，也不会在采集阶段触发点击。
@@ -197,11 +197,16 @@ const PROBE_SCRIPT = `(() => {
     // 无显式标签的补采入口用“所属字段 / 入口文字”命名，例如“商品类目 / 请选择”，区分页面上的同名入口。
     // 显式无障碍名称和关联标签仍优先采用；字段、分组和真实结构路径同时保留，供候选排序及执行前重新核对。
     // 示例：补采“商品类目”和“供应商”下的“请选择”时，名称分别为“商品类目 / 请选择”和“供应商 / 请选择”。
-    const label = clean(element.getAttribute('aria-label') || labels.map(item => item.innerText).join(' ') || (formEntry ? [field, clean(element.innerText)].filter(Boolean).join(' / ') : '') || (type === 'file' ? [fieldLabel, column, uploadLabel].filter(Boolean).join(' / ') : '') || (['button', 'link', 'radio'].includes(role) ? element.innerText : '') || column || field || element.getAttribute('placeholder') || '');
+    const label = clean(element.getAttribute('aria-label') || labels.map(item => item.innerText).join(' ') || (formEntry ? [field, clean(element.innerText)].filter(Boolean).join(' / ') : '') || (type === 'file' ? [fieldLabel, column, uploadLabel].filter(Boolean).join(' / ') : '') || (['button', 'link', 'radio', 'menuitemcheckbox', 'menuitemradio', 'treeitem'].includes(role) ? element.innerText : '') || column || field || element.getAttribute('placeholder') || '');
     const identity = headers.flatMap((header, index) => /编号|编码|\\bID\\b/iu.test(clean(header.innerText)) && cells[index] ? [clean(cells[index].innerText)] : []).join(' ');
     const name = context ? label + '（' + (identity || context) + '）' : label;
     const selector = selectorOf(element);
     return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, visible: displayed(clickElement), disabled, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
+      // 级联菜单的激活路径包含父级和叶子项；焦点、悬停及普通底色不能代替选中状态。
+      ...(['menuitemcheckbox', 'menuitemradio', 'treeitem'].includes(role) || element.matches('.ant-cascader-menu-item, .el-cascader-node') ? {
+        selected: element.getAttribute('aria-selected') === 'true' || element.getAttribute('aria-checked') === 'true'
+          || element.matches('.ant-cascader-menu-item-active, .el-cascader-node.is-active'),
+      } : {}),
       ...(type === 'file' ? { upload: {
         scope: selectorOf(uploadScope || uploadArea || element),
         group: selectorOf(group || uploadScope || uploadArea || element), slot: Array.from((group || uploadScope || uploadArea || element).querySelectorAll('input[type="file"]')).indexOf(element),
@@ -211,7 +216,7 @@ const PROBE_SCRIPT = `(() => {
         errors: Array.from(uploadScope?.querySelectorAll('.ant-upload-list-item-error, .el-upload-list__item.is-fail, [role="alert"]') || []).map(item => clean(item.innerText || item.getAttribute('title')) || '上传失败'),
       } } : {}),
       ...(['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(role) && 'value' in element ? { value: String(element.value) } : {}),
-      ...(['radio', 'checkbox'].includes(role) ? { checked: element.getAttribute('aria-checked') === 'true' || element.checked === true } : {}),
+      ...(['radio', 'checkbox', 'menuitemcheckbox', 'menuitemradio', 'treeitem'].includes(role) && (typeof element.checked === 'boolean' || element.hasAttribute('aria-checked')) ? { checked: element.getAttribute('aria-checked') === 'true' || element.checked === true } : {}),
       ...(element.matches('a[href]') ? { href: element.href } : {}) }];
   });
 
