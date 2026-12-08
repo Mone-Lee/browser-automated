@@ -4,6 +4,10 @@
  * 条件判定：确定性规则优先，其次 TypeSafe；服务不可用时由发起任务的 Agent 兜底，并记录实际来源。
  *
  * 确定性 FAIL 不会被 AI 覆盖；证据不足一律 BLOCKED，不用空集或模型“认为完成”冒充 PASS。
+ *
+ * 与 browser-opt 的差异：browser-opt 的结果协议是布尔 PASS/FAIL 加步骤重试，动作成功即视为完成；
+ * browser-test 需要逐条断言带证据的三态结果（含 BLOCKED），动作成功不能替代页面业务结果，
+ * 所以不复用 browser-opt 的步骤重试与布尔结果协议。
  */
 import type { JudgeClient } from './typesafe-judge.js';
 import { describeObservation, type ModelClient } from './model.js';

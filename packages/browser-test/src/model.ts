@@ -81,6 +81,10 @@ export async function createAgentModel(onRequest: (notice: AgentRequestNotice) =
 /**
  * 为模型生成受大小限制的观测副本：按当前步骤排序候选，并将重复结构路径压缩为分组编号。
  * 原始观测、证据和执行用的真实定位路径保持不变；发生裁剪时显式标记，不能据此证明目标不存在。
+ *
+ * 与 browser-opt 的差异：browser-opt 只执行单条自然语言操作，不需要为“判定”准备证据，也没有这类裁剪。
+ * browser-test 要把真实后台的大页面（如数百个目标的表格）交给模型做 PASS/FAIL/BLOCKED 判定，
+ * 必须按当前步骤排序、压缩重复布局并限制预算，且用裁剪标记阻止“不存在/全部”类误判，因此在此独立实现。
  */
 export function describeObservation(observation: Observation, scope = '') {
   const evidence = (source: string) => observation.evidence.find(item => item.source === source)?.actual;

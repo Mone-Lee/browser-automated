@@ -1,6 +1,10 @@
 /**
  * browser-test 的浏览器适配层：管理托管会话、登录态与浏览器配置回退，采集页面观测并执行已校验的原子动作。
  * 执行器通过 BrowserPort 重新观测切换后的页面；业务门禁与用例判定仍由执行器负责。
+ *
+ * 与 browser-opt 的关系：会话、登录态、截图、人工接管复用 browser-core；
+ * 页面观测（正文、表格行、目标、截断标记）为判定所需而独立采集，登录态目录也独立
+ * （BROWSER_TEST_AUTH_STATE_DIR / .browser-test/states/），跨工具复用需显式 --state。
  */
 import { createHash } from 'node:crypto';
 import { existsSync, rmSync, statSync } from 'node:fs';
