@@ -3,11 +3,17 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stopBrowserTests } from './browser-test-stop.mjs';
 
 try {
   const repositoryRoot = process.env.BROWSER_TEST_REPO
     ? resolve(process.env.BROWSER_TEST_REPO)
     : resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), '../../..');
+  if (process.argv[2] === 'stop') {
+    if (process.argv.length !== 3) throw new Error('用法：browser-test.mjs stop');
+    await stopBrowserTests(repositoryRoot);
+    process.exit(0);
+  }
   const cli = resolve(repositoryRoot, 'packages/browser-test/dist/cli/browser-test.js');
   if (!existsSync(cli)) {
     throw new Error(
