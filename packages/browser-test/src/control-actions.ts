@@ -146,10 +146,13 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
   if (choiceTargets.length) {
     if (new Set(choiceTargets.map(item => item.control?.group)).size !== 1 || !choiceTargets[0].control?.group) return blocked('同名选择字段属于多个分组，无法唯一确定操作范围');
     const exclusive = /仅|只/u.test(text);
-    const deselect = /取消|关闭|停用/u.test(text);
+    // 引号中的“关闭”等文字是选项值；取消意图只从引号外的操作描述提取。
+    const operation = text.replace(/[「“"]([^」”"]+)[」”"]/gu, '');
+    const deselect = /取消/u.test(operation);
     if (choiceTargets.length === 1 && choiceTargets[0].role === 'switch') {
-      const checked = !deselect && (/开启|启用|打开/u.test(text) || options.some(item => ['是', '开', '启用'].includes(item)));
-      if (!checked && !deselect && !options.includes('否')) return undefined;
+      const off = deselect || /关闭|停用/u.test(operation) || options.some(item => ['否', '关', '关闭', '停用'].includes(item));
+      const checked = !off && (/开启|启用|打开/u.test(operation) || options.some(item => ['是', '开', '开启', '启用', '打开'].includes(item)));
+      if (!checked && !off) return undefined;
       const target = choiceTargets[0];
       return target.checked === checked ? check() : { ...base, kind: 'act', action: { type: 'set-checked', targetId: target.id, checked }, write: write('开关达到原文要求的状态') };
     }

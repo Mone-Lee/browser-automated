@@ -340,7 +340,16 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
         const optionPanel = target.role === 'option' && target.optionPanel
           && latest.targets.filter(item => item.visible && item.selection?.expanded && item.selection.panel === target.optionPanel).length === 1
           ? target.optionPanel : undefined;
+        // 原文明示字段且该字段只关联一个分组时，同名选择项仅在该分组内比较。
+        const selectionFields = [...intent.source.original.matchAll(/[「“"]([^」”"]+)[」”"]/gu)].map(match => match[1]);
+        const selectionField = action.type === 'set-checked' && target.control?.field && selectionFields[0] === target.control.field
+          ? target.control.field : undefined;
+        const selectionGroup = selectionField && target.control?.group
+          && new Set(latest.targets.filter(item => item.control?.field === selectionField
+            && ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(item.role ?? '')).map(item => item.control?.group)).size === 1
+          ? target.control.group : undefined;
         if (!target.upload && !orderedRow && latest.targets.filter(item => item.visible && item.role === target.role && item.name === target.name
+          && (!selectionGroup || (item.control?.field === selectionField && item.control?.group === selectionGroup))
           && (!optionPanel || item.optionPanel === optionPanel)).length !== 1) return { error: `写操作目标“${target.name}”存在多个同名控件，无法唯一确认业务记录`, fatal: true };
       }
       // 简写回复的填写值必须直接取自原文；值来自前序步骤等间接来源时，请改用完整格式并说明依据。
