@@ -644,19 +644,36 @@ export function createBrowserPort(
               const initial = findUploadTarget(parseProbeOutput(agent.evaluate(probeScript())).controls ?? [], found)?.upload;
               const previewCount = initial && uploadPreviewIdentities(initial.previews).length;
               if (previewCount === undefined) throw new Error('上传前无法确认目标区域');
+              const fileCount = targets.length === 1 ? paths.length : 1;
+              // 预期数量改为“原有预览数＋本次文件数”
+              const expectedCount = previewCount + fileCount;
+              trace(`upload slot before ${JSON.stringify({ index: index + 1, targetId: found.id, fileCount, expectedCount, upload: initial })}`);
               if (found.upload?.scope) uploadRegions.set(found.upload.scope, found);
               outputs.push(agent.upload(found.control!.selector, targets.length === 1 ? paths : [paths[index]]).trim());
-              if (targets.length === 1) break;
-              // 每个槽位完成后才推进下一个，失败后保留已上传部分并停止，不重新上传。
+              // 单入口、单文件跳过等待
+              if (targets.length === 1 && fileCount === 1) break;
+              // 一次传多个文件，就等所有新预览出现；分入口上传时，当前入口完成后再继续。失败就停，不重复上传。
               const slotDeadline = Math.min(deadline, Date.now() + 30_000);
               let state: ObservationTarget['upload'];
+              let lastState = '';
               do {
                 await delay(500);
                 state = findUploadTarget(parseProbeOutput(agent.evaluate(probeScript())).controls ?? [], found)?.upload;
+                const serialized = JSON.stringify(state) ?? 'missing';
+                if (serialized !== lastState) {
+                  trace(`upload slot state ${JSON.stringify({ index: index + 1, targetId: found.id, upload: state ?? null })}`);
+                  lastState = serialized;
+                }
                 if (state?.errors.length) throw new Error(`上传槽位 ${index + 1} 报告错误：${state.errors.join('；')}`);
-                if (state && !state.pending && uploadPreviewIdentities(state.previews).length === previewCount + 1) break;
+                // 每个 500 ms检查，满足上传结束（!state.pending）且 全部预览出现（uploadPreviewIdentities(state.previews).length === expectedCount）时，结束等待
+                if (state && !state.pending && uploadPreviewIdentities(state.previews).length === expectedCount) break;
               } while (Date.now() < slotDeadline);
-              if (!state || state.pending || uploadPreviewIdentities(state.previews).length !== previewCount + 1) throw new Error(`上传槽位 ${index + 1} 尚未出现新增预览，停止后续上传`);
+              if (!state || state.pending || uploadPreviewIdentities(state.previews).length !== expectedCount) {
+                // 没等到预期结果时，把同一字段下各上传区域的状态记下来，方便看出是没生成预览，还是控件或预览位置变了。
+                trace(`upload slot diagnostic ${JSON.stringify({ index: index + 1, expectedCount, candidates: parseProbeOutput(agent.evaluate(probeScript())).controls?.filter(item => item.upload?.group === found.upload!.group).map(item => ({ role: item.role, field: item.control?.field, selector: item.control?.selector, upload: item.upload })) })}`);
+                throw new Error(`上传槽位 ${index + 1} 尚未出现新增预览，停止后续上传`);
+              }
+              trace(`upload slot complete ${JSON.stringify({ index: index + 1, targetId: found.id, previewCount: uploadPreviewIdentities(state.previews).length })}`);
             }
             return outputs.join('\n');
           }, directory => uploadDirectories.add(directory));

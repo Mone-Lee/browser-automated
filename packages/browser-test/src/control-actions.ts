@@ -71,7 +71,12 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
   }
   if (!fieldTargets.length) {
     const hidden = fields.filter(item => item.control && !item.disabled && (item.selection || item.upload || ['button', 'textbox', 'spinbutton', 'searchbox'].includes(item.role ?? '')));
-    if (hidden.length === 1 && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'scroll' && item.target?.ref === hidden[0].ref)) return { ...base, kind: 'act', action: { type: 'scroll', targetId: hidden[0].id } };
+    // 同一字段有多个上传入口且都不在视口内时，先滚动到第一个入口，再重新观察页面，解决入口存在却无法定位的问题。
+    const uploadSlots = hidden.filter(item => item.role === 'file' && item.upload?.group);
+    const first = hidden.length === 1 ? hidden[0] : /上传/u.test(text) && uploadSlots.length
+      && new Set(uploadSlots.map(item => item.upload!.group)).size === 1
+      ? [...uploadSlots].sort((a, b) => a.upload!.slot! - b.upload!.slot!)[0] : undefined;
+    if (first && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'scroll' && item.target?.ref === first.ref)) return { ...base, kind: 'act', action: { type: 'scroll', targetId: first.id } };
   }
 
   // 表格普通输入只接受原文明确的一列一值；组合单元格仍由 Agent 根据当前行内控件决定。
@@ -94,10 +99,16 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     const files = fieldTargets.filter(item => item.role === 'file' && item.upload && !item.disabled);
     if (urls.length && files.length) {
       const multiple = files.filter(item => item.upload!.multiple);
-      if (files.length === 1 || multiple.length === 1) {
-        const target = multiple[0] ?? files[0];
+      // 同一个字段的多个入口（批量上传）可能共用一份预览列表。现在确认它们属于同一组、顺序明确且支持 multiple 后，选择第一个入口批量上传；。
+      const orderedMultiple = multiple.length > 1 && multiple.every(item => item.upload!.group && Number.isInteger(item.upload!.slot))
+        && new Set(multiple.map(item => item.upload!.group)).size === 1
+        && new Set(multiple.map(item => item.upload!.slot)).size === multiple.length
+        ? [...multiple].sort((a, b) => a.upload!.slot! - b.upload!.slot!) : multiple.length === 1 ? multiple : [];
+      if (files.length === 1 || orderedMultiple.length) {
+        const target = orderedMultiple[0] ?? files[0];
         if (urls.length === 1 || target.upload!.multiple) return { ...base, kind: 'act', action: { type: 'upload', targetId: target.id, urls }, write: write('对应上传区域出现指定图片的新增预览且无错误') };
       }
+      // 其他情况保留原来的分入口上传逻辑
       if (urls.length > 1 && new Set(files.map(item => item.upload!.group)).size === 1) {
         const slots = [...files].sort((a, b) => a.upload!.slot! - b.upload!.slot!).slice(0, urls.length);
         if (slots.length === urls.length && new Set(slots.map(item => item.upload!.slot)).size === slots.length) return { ...base, kind: 'act', action: { type: 'upload', targetId: slots[0].id, targetIds: slots.map(item => item.id), urls }, write: write('对应各槽位依次出现新增图片预览且无错误') };
@@ -196,7 +207,7 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
   return undefined;
 }
 
-/** 优先关联原文件输入；预览插入导致路径变化或输入框被替换时，以唯一的同字段上传区域关联只读状态。 */
+/** 先找原来的文件输入框；上传后输入框可能变化，再按原区域和字段找唯一匹配项。这里只查看上传结果，再次上传仍需重新检查控件。 */
 export function findUploadTarget(targets: Array<Omit<ObservationTarget, 'id'>>, previous: Omit<ObservationTarget, 'id'> | undefined): Omit<ObservationTarget, 'id'> | undefined {
   if (!previous?.upload) return undefined;
   const inputs = targets.filter(item => item.role === 'file' && item.upload && previous.control?.selector
@@ -204,8 +215,7 @@ export function findUploadTarget(targets: Array<Omit<ObservationTarget, 'id'>>, 
   if (inputs.length === 1) return inputs[0];
   const matches = targets.filter(item => ['file', 'upload-region'].includes(item.role ?? '')
     && previous.upload!.scope && item.upload?.scope === previous.upload!.scope
-    && item.upload.group === previous.upload!.group && item.control?.field === previous.control?.field
-    && (item.role !== 'file' || (item.upload.accept === previous.upload!.accept && item.upload.multiple === previous.upload!.multiple)));
+    && item.upload.group === previous.upload!.group && item.control?.field === previous.control?.field);
   return matches.length === 1 ? matches[0] : undefined;
 }
 
