@@ -412,9 +412,22 @@ export class BrowserAgent {
     return this.run(['click', target]);
   }
 
-  /** 通过 ref 将复选框置为选中状态，避免普通点击在状态已变化时发生反向切换。 */
+  /** 通过快照引用或已校验的选择器勾选，避免普通点击反向切换已有状态。 */
   check(ref: string): string {
-    return this.run(['check', `@${ref.replace(/^@/, '')}`]);
+    const target = /^@/.test(ref) ? ref : /^[a-z]\d+$/i.test(ref) ? `@${ref}` : ref;
+    return this.run(['check', target]);
+  }
+
+  /** 将已校验的复选框置为未选中状态，不使用盲目切换。 */
+  uncheck(ref: string): string {
+    const target = /^@/.test(ref) ? ref : /^[a-z]\d+$/i.test(ref) ? `@${ref}` : ref;
+    return this.run(['uncheck', target]);
+  }
+
+  /** 原生选择框按实际选项值选择；自定义下拉仍须重新观测展开后的选项。 */
+  select(ref: string, value: string): string {
+    const target = /^@/.test(ref) ? ref : /^[a-z]\d+$/i.test(ref) ? `@${ref}` : ref;
+    return this.run(['select', target, value]);
   }
 
   /** 通过快照引用或宿主已校验的选择器填写输入框。 */

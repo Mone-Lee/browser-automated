@@ -18,7 +18,7 @@ import { createBrowserAgent, type BrowserAgent, type BrowserAgentFactory } from 
 import { createManagedBrowserSessions } from '#browser-core/managed-session';
 import type { AtomicAction, Observation, ObservationTarget, TableView } from './types.js';
 import { withImageUploadFiles } from './image-upload.js';
-import { findUploadTarget } from './control-actions.js';
+import { findUploadTarget, uploadPreviewIdentities } from './control-actions.js';
 
 export interface BrowserPort {
   /** 采集一次观测；shotPath 给出时同时截图。 */
@@ -139,6 +139,16 @@ const PROBE_SCRIPT = `(() => {
     }
     return 'html > ' + parts.join(' > ');
   };
+  // 布局存在与可点击分开：离屏控件仍需保留，上传预览也不应因滚动而丢失。
+  const laidOut = element => {
+    if (!element || !element.getClientRects().length) return false;
+    for (let current = element; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0) return false;
+    }
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
   const displayed = element => {
     if (!element || !element.getClientRects().length) return false;
     const rect = element.getBoundingClientRect();
@@ -146,6 +156,16 @@ const PROBE_SCRIPT = `(() => {
     for (let current = element; current; current = current.parentElement) {
       const style = getComputedStyle(current);
       if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0) return false;
+    }
+    // 固定定位入口可以脱离祖先裁剪区域；浏览器命中结果优先证明实际可见，不能机械套用全部祖先边界。
+    const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+    const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+    if (right > left && bottom > top) {
+      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      if (hit && (hit === element || element.contains(hit))) return true;
+    }
+    for (let current = element; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
       // 无障碍辅助列表可有布局框，但被零尺寸容器完全裁掉，不能当作可点击选项。
       const bounds = current.getBoundingClientRect();
       if (/(hidden|clip|scroll|auto)/.test(style.overflowX) && (rect.right <= bounds.left || rect.left >= bounds.right || !bounds.width)) return false;
@@ -153,27 +173,40 @@ const PROBE_SCRIPT = `(() => {
     }
     return true;
   };
+  // 点击候选必须在视口内通过命中检查；固定栏、预览浮层遮挡时先滚动再重新观测。
+  const actionable = element => {
+    if (!displayed(element)) return false;
+    const rect = element.getBoundingClientRect();
+    const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+    const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+    if (left >= right || top >= bottom) return false;
+    const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return !!hit && (hit === element || element.contains(hit));
+  };
   // 自定义表单入口可能只是普通容器，既没有原生控件标签，也没有无障碍角色，标准快照会漏掉其点击能力。
-  // 这里只在已知表单区域补采：要求有布局、未被隐藏且包含文字，并排除字段标题，避免把页面上的普通容器都当作控件。
+  // 在表单字段及主内容区域补采短文本入口，覆盖未声明角色的分区导航：要求有布局、未被隐藏且包含文字，并排除字段标题，避免把页面上的普通容器都当作控件。
   // 手形光标只作为可点击线索；要求父元素不是手形光标，是为了过滤继承光标的内部文字和箭头，保留外层入口。
   // 已有按钮、输入框、下拉框和上传组件由标准采集负责，补采时排除这些组件及其后代，减少重复候选。
   // 这套规则不能覆盖所有自定义组件，也不能证明事件已绑定；实际点击及点击后的结果仍需浏览器执行和重新观测核验。
   // 示例：表单项标题为“商品类目”，内部结构为 <div style="cursor:pointer"><span>请选择</span><span>⌄</span></div>，
   // 若该容器可见且其父元素不是手形光标，则补采外层容器；两个内部元素继承手形光标，不再作为独立入口补采。
-  const formEntries = Array.from(document.querySelectorAll('.ant-form-item *, .el-form-item *, fieldset *')).filter(element =>
-    displayed(element) && clean(element.innerText) && !element.matches('label, legend')
+  const formEntries = Array.from(document.querySelectorAll('.ant-form-item *, .el-form-item *, fieldset *, main *, [role="main"] *, form *')).filter(element =>
+    laidOut(element) && clean(element.innerText) && !element.matches('label, legend')
+    && (element.closest('.ant-form-item, .el-form-item, fieldset') || (clean(element.innerText).length <= 80 && !element.querySelector('button, a, input, select, textarea, [role="button"], [role="tab"]')))
     && getComputedStyle(element).cursor === 'pointer' && getComputedStyle(element.parentElement).cursor !== 'pointer'
     && !element.closest('button, a, input, textarea, select, [role="button"], [role="combobox"], .ant-select, .el-select, .ant-upload, .el-upload'));
   // 原生单选框和文件输入可能隐藏；仅通过关联标签或上传区域确认可操作性。
   // 同时采集显式按钮、组合框角色及常见下拉入口包装层，覆盖入口本身不是原生输入框的情况。
   // 合并后按元素引用去重：同一个元素命中多个选择器只处理一次；不同的包装层和内部输入框仍是不同目标。
   // 示例：一个元素同时带有组合框角色和下拉入口类名，只保留一份；若包装层内另有输入框，仍分别保留。
-  const controls = [...new Set([...document.querySelectorAll('input, textarea, select, [role="button"], [role="combobox"], .ant-select-selector, .el-select__wrapper, [role="radio"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="treeitem"], .ant-cascader-menu-item, .el-cascader-node, [role="option"], .ant-select-item-option, .el-select-dropdown__item, .ant-upload-select, .el-upload, tr button, tr a, [role="row"] [role="button"], a[href]'), ...formEntries])].flatMap(element => {
+  const controls = [...new Set([...document.querySelectorAll('input, textarea, select, [role="button"], [role="combobox"], .ant-select-selector, .el-select__wrapper, [role="radio"], [role="checkbox"], [role="switch"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="treeitem"], .ant-cascader-menu-item, .el-cascader-node, [role="option"], .ant-select-item-option, .el-select-dropdown__item, [role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap, .ant-upload-select, .el-upload, tr button, tr a, [role="row"] [role="button"], a[href]'), ...formEntries])].flatMap(element => {
     const type = (element.getAttribute('type') || '').toLowerCase();
     if (['hidden', 'password'].includes(type)) return [];
+    const scrollable = element.matches('[role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap') && element.scrollHeight > element.clientHeight && element.clientHeight > 0;
+    if (element.matches('[role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap') && !scrollable) return [];
     // 补采入口在观测中归为按钮，使其成为点击候选；这不会修改网页角色，也不会在采集阶段触发点击。
     const formEntry = formEntries.includes(element);
-    const role = type === 'file' ? 'file' : element.matches('.ant-select-item-option, .el-select-dropdown__item') ? 'option' : element.getAttribute('role') || (element.matches('a') ? 'link' : formEntry || element.matches('button, .ant-upload-select, .el-upload, .ant-select-selector, .el-select__wrapper') ? 'button' : element.matches('select') ? 'combobox' : type === 'radio' || type === 'checkbox' ? type : type === 'number' ? 'spinbutton' : type === 'search' ? 'searchbox' : 'textbox');
+    const role = scrollable ? 'scroll-container' : type === 'file' ? 'file' : element.matches('.ant-cascader-menu-item, .el-cascader-node') ? 'treeitem' : element.matches('.ant-select-item-option, .el-select-dropdown__item') ? 'option' : element.getAttribute('role') || (element.matches('a') ? 'link' : formEntry || element.matches('button, .ant-upload-select, .el-upload, .ant-select-selector, .el-select__wrapper') ? 'button' : element.matches('select') ? 'combobox' : type === 'radio' || type === 'checkbox' ? type : type === 'number' ? 'spinbutton' : type === 'search' ? 'searchbox' : 'textbox');
     const labels = Array.from(element.labels || []);
     const uploadArea = type === 'file' ? element.closest('.ant-upload, .el-upload, [data-upload], [role="button"]') || labels.find(displayed) || element.parentElement : null;
     let uploadScope = uploadArea && (uploadArea.closest('.ant-upload-wrapper, .ant-upload-picture-card-wrapper') || uploadArea.parentElement);
@@ -200,7 +233,8 @@ const PROBE_SCRIPT = `(() => {
         && !uploadScope.parentElement.matches('form, body')) uploadScope = uploadScope.parentElement;
     }
     const select = element.closest('.ant-select, .el-select');
-    const disabled = element.disabled === true || element.getAttribute('aria-disabled') === 'true';
+    const nativeSelect = element.matches('select');
+    const disabled = element.disabled === true || element.getAttribute('aria-disabled') === 'true' || element.matches('.ant-select-item-option-disabled, .is-disabled');
     const column = cell && headers.length === cells.length ? clean(headers[cells.indexOf(cell)]?.innerText) : '';
     const context = row ? clean(row.innerText) : '';
     const uploadLabel = uploadArea && clean(uploadArea.innerText || uploadArea.getAttribute('aria-label'));
@@ -208,13 +242,21 @@ const PROBE_SCRIPT = `(() => {
     // 无显式标签的补采入口用“所属字段 / 入口文字”命名，例如“商品类目 / 请选择”，区分页面上的同名入口。
     // 显式无障碍名称和关联标签仍优先采用；字段、分组和真实结构路径同时保留，供候选排序及执行前重新核对。
     // 示例：补采“商品类目”和“供应商”下的“请选择”时，名称分别为“商品类目 / 请选择”和“供应商 / 请选择”。
-    const label = clean(element.getAttribute('aria-label') || labels.map(item => item.innerText).join(' ') || (formEntry ? [field, clean(element.innerText)].filter(Boolean).join(' / ') : '') || (type === 'file' ? [fieldLabel, column, uploadLabel].filter(Boolean).join(' / ') : '') || (['button', 'link', 'radio', 'option', 'menuitemcheckbox', 'menuitemradio', 'treeitem'].includes(role) ? element.innerText : '') || column || field || element.getAttribute('placeholder') || '');
+    const label = clean(element.getAttribute('aria-label') || labels.map(item => item.innerText).join(' ') || (formEntry ? [field, clean(element.innerText)].filter(Boolean).join(' / ') : '') || (type === 'file' ? [fieldLabel, column, uploadLabel].filter(Boolean).join(' / ') : '') || (['button', 'link', 'radio', 'checkbox', 'switch', 'option', 'menuitemcheckbox', 'menuitemradio', 'treeitem'].includes(role) ? element.innerText : '') || column || field || element.getAttribute('placeholder') || (role === 'checkbox' && row ? '行选择' : '') || element.getAttribute('title') || (scrollable ? '下拉选项滚动区域' : '') || '');
     const identity = headers.flatMap((header, index) => /编号|编码|\\bID\\b/iu.test(clean(header.innerText)) && cells[index] ? [clean(cells[index].innerText)] : []).join(' ');
     const name = context ? label + '（' + (identity || context) + '）' : label;
     const selector = selectorOf(element);
-    return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, visible: displayed(clickElement), disabled, readOnly: element.readOnly === true, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
-      ...(role === 'combobox' && select ? { selection: { native: false, multiple: !!select.matches('.ant-select-multiple, .el-select--multiple'), expanded: element.getAttribute('aria-expanded') === 'true', panel: element.getAttribute('aria-controls') || element.getAttribute('aria-owns') || undefined,
-        selected: Array.from(select.querySelectorAll('.ant-select-selection-item, .el-select__selected-item:not(.el-select__placeholder), .el-tag__content')).map(item => clean(item.getAttribute('title') || item.innerText)).filter(Boolean),
+    return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, visible: actionable(clickElement), disabled, focused: document.activeElement === element, readOnly: element.readOnly === true, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
+      ...(scrollable ? { scroll: { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight }, optionPanel: element.closest('[role="listbox"]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.querySelector('[role="listbox"][id]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.id || undefined } : {}),
+      ...(element.matches('input, textarea') ? { enterSubmitsForm: !!element.form && !select && type !== 'search' && !element.closest('[role="search"]') } : {}),
+      ...(nativeSelect || role === 'combobox' ? { selection: { native: nativeSelect, multiple: nativeSelect ? element.multiple : !!select?.matches('.ant-select-multiple, .el-select--multiple'), expanded: element.getAttribute('aria-expanded') === 'true', panel: element.getAttribute('aria-controls') || element.getAttribute('aria-owns') || undefined,
+        selected: nativeSelect ? Array.from(element.selectedOptions).map(option => option.label) : Array.from(select?.querySelectorAll('.ant-select-selection-item, .el-select__selected-item:not(.el-select__placeholder), .el-tag__content') || []).map(item => clean(item.getAttribute('title') || item.innerText)).filter(Boolean),
+        ...(nativeSelect ? { options: Array.from(element.options).map(option => ({ label: option.label, value: option.value, disabled: option.disabled || option.parentElement?.disabled === true })) } : {})
+      } } : {}),
+      // 同一面板内按菜单列记录级联层级，避免不同层级的同名节点相互替代。
+      ...(element.matches('.ant-cascader-menu-item, .el-cascader-node') ? { cascade: {
+        panel: selectorOf(element.closest('.ant-cascader-menus, .el-cascader-panel') || element.parentElement),
+        level: Array.from((element.closest('.ant-cascader-menus, .el-cascader-panel') || element.parentElement).querySelectorAll('.ant-cascader-menu, .el-cascader-menu')).indexOf(element.closest('.ant-cascader-menu, .el-cascader-menu'))
       } } : {}),
       // 级联菜单的激活路径包含父级和叶子项；焦点、悬停及普通底色不能代替选中状态。
       ...(['menuitemcheckbox', 'menuitemradio', 'treeitem'].includes(role) || element.matches('.ant-cascader-menu-item, .el-cascader-node') ? {
@@ -225,16 +267,26 @@ const PROBE_SCRIPT = `(() => {
         // 虚拟列表的可见选项与无障碍列表是兄弟节点，用组件面板内的列表编号关联原组合框。
         optionPanel: element.closest('[role="listbox"]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.querySelector('[role="listbox"][id]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.id || undefined,
       } : {}),
+      ...(row && cell && table ? { tableRow: { table: tableElements.indexOf(table), row: Array.from(table.querySelectorAll('tr, [role="row"]')).indexOf(row), header: row.querySelectorAll('th, [role="columnheader"]').length > 0,
+        position: Array.from(table.querySelectorAll('tr, [role="row"]')).filter(item => item.closest('table, [role="table"], [role="grid"]') === table
+          && !item.matches('.ant-table-measure-row, [aria-hidden="true"]') && item.getBoundingClientRect().height > 0
+          && !item.querySelector('th, [role="columnheader"]') && item.querySelector('td, [role="cell"], [role="gridcell"]')
+          && !item.querySelector('[colspan]:not([colspan="1"])')).indexOf(row) + 1 } } : {}),
       ...(type === 'file' ? { upload: {
-        scope: selectorOf(uploadScope || uploadArea || element),
+        // 槽位根节点可能从容器替换为图片包装层，保留父路径和槽位次序而不绑定根标签名。
+        scope: selectorOf(uploadScope || uploadArea || element).replace(/[a-z][a-z0-9-]*(:nth-child\\(\\d+\\))$/u, '*$1'),
         group: selectorOf(group || uploadScope || uploadArea || element), slot: Array.from((group || uploadScope || uploadArea || element).querySelectorAll('input[type="file"]')).indexOf(element),
         accept: element.accept, multiple: element.multiple, files: Array.from(element.files || []).map(file => file.name),
-        previews: Array.from(uploadScope?.querySelectorAll('img') || []).filter(image => displayed(image) && image.complete && image.naturalWidth > 0).map(image => image.currentSrc || image.src),
+        previews: Array.from(uploadScope?.querySelectorAll('img') || []).filter(image => laidOut(image) && image.complete && image.naturalWidth > 0).map(image => image.currentSrc || image.src),
         pending: !!uploadScope?.querySelector('.ant-upload-list-item-uploading, .el-upload-list__item.is-uploading, [aria-busy="true"]'),
         errors: Array.from(uploadScope?.querySelectorAll('.ant-upload-list-item-error, .el-upload-list__item.is-fail, [role="alert"]') || []).map(item => clean(item.innerText || item.getAttribute('title')) || '上传失败'),
       } } : {}),
       ...(['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(role) && 'value' in element ? { value: String(element.value) } : {}),
-      ...(['radio', 'checkbox', 'menuitemcheckbox', 'menuitemradio', 'treeitem'].includes(role) && (typeof element.checked === 'boolean' || element.hasAttribute('aria-checked')) ? { checked: element.getAttribute('aria-checked') === 'true' || element.checked === true } : {}),
+      // 原生控件读取属性；已知开关组件读取实际渲染状态，避免固定的无障碍属性落后于界面。
+      ...(['radio', 'checkbox', 'switch', 'menuitemcheckbox', 'menuitemradio', 'treeitem'].includes(role) && (typeof element.checked === 'boolean' || element.hasAttribute('aria-checked') || element.matches('.ant-switch, .el-switch')) ? { checked: typeof element.checked === 'boolean' ? element.checked
+        : element.matches('.ant-switch') ? element.classList.contains('ant-switch-checked')
+        : element.matches('.el-switch') ? element.classList.contains('is-checked')
+        : element.getAttribute('aria-checked') === 'true' } : {}),
       ...(element.matches('a[href]') ? { href: element.href } : {}) }];
   });
 
@@ -250,15 +302,15 @@ const PROBE_SCRIPT = `(() => {
   // 仅继续读取宿主在本次文档实际上传过的区域；输入框消失不代表上传失败，也不生成可写入的虚拟文件控件。
   for (const tracked of __UPLOAD_REGIONS__) {
     const scope = document.querySelector(tracked.upload.scope);
-    if (!scope || controls.some(item => item.upload?.scope === tracked.upload.scope)) continue;
-    const group = scope.closest('td, [role="cell"], [role="gridcell"], .ant-form-item, .el-form-item, fieldset');
-    if (tracked.control?.group && (!group || selectorOf(group) !== tracked.control.group)) continue;
+    if (!scope || controls.some(item => item.upload?.scope === tracked.upload.scope && item.upload.group === tracked.upload.group && item.upload.slot === tracked.upload.slot)) continue;
+    const group = tracked.control?.group ? document.querySelector(tracked.control.group) : scope.closest('td, [role="cell"], [role="gridcell"], .ant-form-item, .el-form-item, fieldset');
+    if (!group || !group.contains(scope)) continue;
     const field = clean(group?.querySelector('label, legend')?.innerText);
     if (!scope.closest('td, [role="cell"], [role="gridcell"]') && field !== (tracked.control?.field || '')) continue;
     controls.push({ ...tracked, role: 'upload-region', ref: tracked.upload.scope, visible: displayed(scope),
       control: { ...tracked.control, selector: tracked.upload.scope },
       upload: { ...tracked.upload, files: [],
-        previews: Array.from(scope.querySelectorAll('img')).filter(image => displayed(image) && image.complete && image.naturalWidth > 0).map(image => image.currentSrc || image.src),
+        previews: [...(scope.matches('img') ? [scope] : []), ...scope.querySelectorAll('img')].filter(image => laidOut(image) && image.complete && image.naturalWidth > 0).map(image => image.currentSrc || image.src),
         pending: !!scope.querySelector('.ant-upload-list-item-uploading, .el-upload-list__item.is-uploading, [aria-busy="true"]'),
         errors: Array.from(scope.querySelectorAll('.ant-upload-list-item-error, .el-upload-list__item.is-fail, [role="alert"]')).map(item => clean(item.innerText || item.getAttribute('title')) || '上传失败'),
       } });
@@ -541,7 +593,7 @@ export function createBrowserPort(
     },
 
     act(action, observation, timeoutMs = options.timeoutMs) {
-      const target = (targetId: string): ObservationTarget => {
+      const target = (targetId: string, reveal = false): ObservationTarget => {
         const found = observation.targets.find(item => item.id === targetId);
         if (!found) throw new Error(`目标 ${targetId} 不在观测 ${observation.id} 中`);
         if (found.control) {
@@ -549,18 +601,38 @@ export function createBrowserPort(
             ?.filter(item => item.control?.selector === found.control!.selector);
           if (current?.length !== 1 || current[0].role !== found.role || current[0].name !== found.name
             || current[0].ref !== found.ref || current[0].value !== found.value || current[0].checked !== found.checked
+            || JSON.stringify(current[0].selection?.options) !== JSON.stringify(found.selection?.options)
             || current[0].upload?.accept !== found.upload?.accept || current[0].upload?.multiple !== found.upload?.multiple) {
             throw new Error('控件或所属记录已变化，需重新观测');
           }
-          if (!current[0].visible || current[0].disabled) throw new Error('控件当前不可见或已禁用，不能操作');
+          if ((!current[0].visible && !reveal) || (current[0].disabled && !reveal)) throw new Error('控件当前不可见或已禁用，不能操作');
         }
         return found;
       };
       switch (action.type) {
         case 'open': return open(action.url);
         case 'click': return agent.click(target(action.targetId).ref).trim();
+        case 'set-checked': {
+          const found = target(action.targetId);
+          if (!['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(found.role ?? '') || typeof found.checked !== 'boolean') throw new Error('目标缺少可核验的勾选状态');
+          if (found.checked === action.checked) return '目标已处于要求的选择状态';
+          if (['radio', 'menuitemradio'].includes(found.role ?? '') && !action.checked) throw new Error('单选项不能直接取消，请选择同组其他项');
+          if (['switch', 'menuitemcheckbox', 'menuitemradio'].includes(found.role ?? '') || found.ref !== found.control?.selector) return agent.click(found.ref).trim();
+          return (action.checked ? agent.check(found.ref) : agent.uncheck(found.ref)).trim();
+        }
+        case 'select-option': {
+          const found = target(action.targetId);
+          if (!found.selection?.native) throw new Error('自定义下拉需先展开并观测真实选项');
+          const options = found.selection.options?.filter(item => item.label === action.option && !item.disabled);
+          if (options?.length !== 1) throw new Error('原生下拉选项不存在、被禁用或不唯一');
+          if (found.selection.multiple) {
+            return agent.evaluate(`(() => { const select = document.querySelector(${JSON.stringify(found.control?.selector ?? found.ref)}); if (!select || !select.multiple || select.disabled) throw new Error('选择框已变化'); for (const option of select.options) { if (${JSON.stringify(action.mode)} === 'exclusive') option.selected = option.value === ${JSON.stringify(options[0].value)}; else if (option.value === ${JSON.stringify(options[0].value)}) option.selected = ${action.mode !== 'deselect'}; } select.dispatchEvent(new Event('input', {bubbles:true})); select.dispatchEvent(new Event('change', {bubbles:true})); return '原生多选状态已更新'; })()`).trim();
+          }
+          if (action.mode === 'deselect') throw new Error('原生单选框不能直接取消当前值');
+          return agent.select(found.control?.selector ?? found.ref, options[0].value).trim();
+        }
         case 'upload': {
-          const targets = (action.targetIds ?? [action.targetId]).map(target);
+          const targets = (action.targetIds ?? [action.targetId]).map(id => target(id));
           if (targets.some(found => found.role !== 'file' || !found.upload || !found.control)) throw new Error('上传目标不是已观测的文件输入');
           if (targets.length === 1 && action.urls.length > 1 && !targets[0].upload!.multiple) throw new Error('上传控件不支持多文件，请提供全部已观测槽位');
           const deadline = Date.now() + timeoutMs;
@@ -569,20 +641,22 @@ export function createBrowserPort(
             for (const [index, found] of targets.entries()) {
               if (Date.now() >= deadline) throw new Error('上传时间预算已耗尽');
               target(found.id);
-              const previewCount = findUploadTarget(parseProbeOutput(agent.evaluate(probeScript())).controls ?? [], found)?.upload?.previews.length;
+              const initial = findUploadTarget(parseProbeOutput(agent.evaluate(probeScript())).controls ?? [], found)?.upload;
+              const previewCount = initial && uploadPreviewIdentities(initial.previews).length;
               if (previewCount === undefined) throw new Error('上传前无法确认目标区域');
               if (found.upload?.scope) uploadRegions.set(found.upload.scope, found);
               outputs.push(agent.upload(found.control!.selector, targets.length === 1 ? paths : [paths[index]]).trim());
               if (targets.length === 1) break;
               // 每个槽位完成后才推进下一个，失败后保留已上传部分并停止，不重新上传。
+              const slotDeadline = Math.min(deadline, Date.now() + 30_000);
               let state: ObservationTarget['upload'];
               do {
                 await delay(500);
                 state = findUploadTarget(parseProbeOutput(agent.evaluate(probeScript())).controls ?? [], found)?.upload;
-                if (!state || state.errors.length) throw new Error(`上传槽位 ${index + 1} 无法核验或报告错误`);
-                if (!state.pending && state.previews.length > previewCount) break;
-              } while (Date.now() < deadline);
-              if (!state || state.pending || state.previews.length <= previewCount) throw new Error(`上传槽位 ${index + 1} 尚未出现新增预览，停止后续上传`);
+                if (state?.errors.length) throw new Error(`上传槽位 ${index + 1} 报告错误：${state.errors.join('；')}`);
+                if (state && !state.pending && uploadPreviewIdentities(state.previews).length === previewCount + 1) break;
+              } while (Date.now() < slotDeadline);
+              if (!state || state.pending || uploadPreviewIdentities(state.previews).length !== previewCount + 1) throw new Error(`上传槽位 ${index + 1} 尚未出现新增预览，停止后续上传`);
             }
             return outputs.join('\n');
           }, directory => uploadDirectories.add(directory));
@@ -606,7 +680,16 @@ export function createBrowserPort(
           if (!ALLOWED_KEYS.has(action.key)) throw new Error(`不支持的按键：${action.key}`);
           return agent.press(action.key).trim();
         case 'scroll': {
-          if ('targetId' in action) return agent.scrollIntoView(target(action.targetId).ref).trim();
+          if ('targetId' in action) {
+            // 滚入视野只读取并移动滚动位置；目标可尚未可见，身份仍按最新探针严格复核。
+            const found = target(action.targetId, !action.direction);
+            if (!action.direction) {
+              if (!found.control) return agent.scrollIntoView(found.ref).trim();
+              return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.upload?.scope ?? found.ref)}); if (!element) throw new Error('滚动目标已变化'); element.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); return '已将目标滚入视野中央'; })()`).trim();
+            }
+            if (!found.scroll || !found.control || !['up', 'down'].includes(action.direction)) throw new Error('目标不是已观测的可滚动下拉容器');
+            return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.control.selector)}); if (!element) throw new Error('滚动容器已变化'); element.scrollBy({top: element.clientHeight * ${action.direction === 'up' ? '-0.8' : '0.8'}}); return '已滚动下拉容器'; })()`).trim();
+          }
           if ('direction' in action) return agent.scroll(action.direction).trim();
           const tables = observation.evidence.find(item => item.source === 'table-structure')?.actual as TableView[] | undefined;
           const table = tables?.find(item => item.index === action.table);

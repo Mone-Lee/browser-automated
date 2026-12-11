@@ -46,7 +46,7 @@ feature gen 默认支持逐项交互确认；--draft 在 .browser-test/features/
 审阅差异只输出到终端；默认不覆盖已有 feature，--merge 保留已有同名场景并追加缺失场景，--overwrite 整体覆盖。最终写入成功后自动删除草案预览。
 通过 --cases 生成的 feature 文件名追加来源后缀，避免不同资料整理的用例与同模块的 XMind 用例冲突。
 生成阶段按应用、页面和环境复用 .browser-test/features/ 中的已确认地址；缺失或冲突用 feature addresses 集中确认，确认一次应用于同页用例。
-run 在真实 Web 环境按用例执行 feature，步骤解释与动作生成通过 agent-request 交给当前 Agent，规则之外的判定优先使用 TypeSafe jev（可选 TYPESAFE_API_KEY），未配置或调用失败时由当前 Agent 兜底；默认打开可见窗口以便登录接管，--headless 下无法接管。产物写入 .browser-test/artifacts/<时间>/（result.json、report.md、trace.log、shots/）。退出码：0=PASS、1=FAIL、2=BLOCKED 或工具错误。
+run 在真实 Web 环境按用例执行 feature：步骤由规则解释，页面元素选择与判定只使用 TypeSafe jev（必须设置 TYPESAFE_API_KEY），不会转给当前 Agent，TypeSafe 任一次调用失败即中止整次运行；规则无法解释的句式直接受阻；默认打开可见窗口以便登录接管，--headless 下无法接管。产物写入 .browser-test/artifacts/<时间>/（result.json、report.md、trace.log、shots/）。退出码：0=PASS、1=FAIL、2=BLOCKED 或工具错误。
 run 默认在步骤 FAIL 或 BLOCKED 后停止同场景后续步骤；--continue-on-failure 则继续执行其余步骤（适用于步骤互不依赖的用例），场景结论仍按实际结果汇总。
 run 默认清理之前登记的托管窗口，再启动新会话；--keep-previous-browser 保留旧窗口及其记录，后续默认运行仍会统一清理。
 run 默认按入口 origin 查找 BROWSER_TEST_AUTH_STATE_DIR 或 .browser-test/states/ 中的登录态；缺失或失效时尝试一次 Chrome Default 配置，可用 --profile 指定其他配置。--state 指定已有文件且不自动回退配置；--no-state 禁用加载、保存及配置导入，与 --state、--profile 互斥。导入后仍须核验页面，未登录则人工接管。
@@ -286,29 +286,20 @@ async function runFeatureCommand(args: string[]): Promise<void> {
    * 因为同一个路径的 .feature 文件可能之后被修改。有 digest 后，可以确认报告究竟对应哪一版内容
    */
   const digest = createHash('sha256').update(await readFile(feature.file)).digest('hex');
-  let judge: JudgeClient | undefined;
-  try {
-    judge = createTypeSafeJudge(message => console.error(`判定模型切换：TypeSafe jev 调用失败，改用当前 Agent。原因：${message}`));
-    console.log(`判定模型：TypeSafe jev（${process.env.TYPESAFE_DEFAULT_MODEL?.trim() || 'jev-latest'}；调用失败时切换到当前 Agent）`);
-  } catch (error) {
-    console.error(`提示：${error instanceof Error ? error.message : String(error)}；规则之外的判定将由当前 Agent 兜底。`);
-    console.log('判定模型：当前 Agent（调用模型）');
-  }
+  // run 的元素选择与页面判定只使用 TypeSafe，不降级给当前 Agent；缺少密钥时在打开浏览器之前就停止。
+  if (!process.env.TYPESAFE_API_KEY) throw new Error('run 需要设置 TYPESAFE_API_KEY：页面元素选择与判定只使用 TypeSafe jev，不会转给当前 Agent');
+  const judge: JudgeClient = createTypeSafeJudge(message => console.error(`TypeSafe jev 调用失败：${message}`));
+  console.log(`判定模型：TypeSafe jev（${process.env.TYPESAFE_DEFAULT_MODEL?.trim() || 'jev-latest'}；仅使用 TypeSafe，失败即中止）`);
   const { createBrowserPort } = await import('../browser.js');
-  const model = await createAgentModel(notice => console.log(JSON.stringify(notice)));
+  const port = createBrowserPort({ headless, timeoutMs: 30_000, statePath, noState, profile, keepPreviousBrowser });
   try {
-    const port = createBrowserPort({ headless, timeoutMs: 30_000, statePath, noState, profile, keepPreviousBrowser });
-    try {
-      const { result, directory } = await runFeature(feature, {
-        port, model, judge, digest, featureArgument: files[0], continueOnFailure, limits: { stepMs: 300_000 },
-        runsDirectory: resolve('.browser-test', 'artifacts'), log: line => console.log(line),
-      });
-      await printRunSummary(result, directory);
-    } finally {
-      port.close();
-    }
+    const { result, directory } = await runFeature(feature, {
+      port, judge, digest, featureArgument: files[0], continueOnFailure, limits: { stepMs: 300_000 },
+      runsDirectory: resolve('.browser-test', 'artifacts'), log: line => console.log(line),
+    });
+    await printRunSummary(result, directory);
   } finally {
-    await model.close();
+    port.close();
   }
 }
 

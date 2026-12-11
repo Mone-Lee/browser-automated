@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  executeStep, runFeature,
+  executeStep, JudgeUnavailableError, ruleIntent, runFeature,
   type AtomicAction, type BrowserPort, type ExecutionContext, type ModelClient, type Observation, type ObservationCapture, type ObservationTarget, type SemanticStep,
 } from '../../packages/browser-test/dist/index.js';
 
@@ -183,5 +183,88 @@ describe('动作追溯', () => {
     const model = scriptedModel(intentOf('interaction', [{ id: 'c1', expected: '完成', evidenceKind: 'page' }]), [{ kind: 'act', action: { type: 'click', targetId: 't1' } }]);
     const result = await executeStep(step('When', '点击查询'), { ...context(fakePort(page).port, model), entryUrl: 'https://example.com/' });
     expect(result.execution === 'executed' && result.actions[0].target).toEqual({ id: 't1', role: 'button', name: '查询', ref: 'e1' });
+  });
+});
+
+describe('Agent 简写回复与填写值门禁', () => {
+  const form: Page = { url: 'https://example.com/', text: '表单', targets: [{ role: 'textbox', name: '商品标题' }, { role: 'button', name: '查看' }], capture: {} };
+  const interaction = intentOf('interaction', [{ id: 'c1', expected: '商品标题显示输入值', evidenceKind: 'page' }]);
+  const run = (text: string, reply: Record<string, unknown>) => {
+    const { port, performed } = fakePort(form);
+    return executeStep(step('When', text), { ...context(port, scriptedModel(interaction, [reply])), entryUrl: 'https://example.com/' }).then(result => ({ result, performed }));
+  };
+
+  it('只给目标和原文中的值时，由宿主组装填写动作', async () => {
+    const { performed } = await run('输入商品标题“自动化测试”', { select: 't1', value: '自动化测试' });
+    expect(performed).toEqual([{ type: 'fill', targetId: 't1', value: '自动化测试' }]);
+  });
+
+  it('填写值不在步骤原文中时被拒绝，不执行任何动作', async () => {
+    const { performed } = await run('输入商品标题“自动化测试”', { select: 't1', value: '别的内容' });
+    expect(performed).toEqual([]);
+  });
+
+  it('简写 select 且无填写值时按点击处理', async () => {
+    const { performed } = await run('点击“查看”', { select: 't2' });
+    expect(performed).toEqual([{ type: 'click', targetId: 't2' }]);
+  });
+});
+
+describe('步骤规则解释', () => {
+  const rule = (semantic: 'Given' | 'When' | 'Then', text: string) => ruleIntent(semantic, text);
+
+  it('输入、选择、切换、勾选和上传直接取自原文，不需要 Agent', () => {
+    expect(rule('When', '“商品标题”输入“自动化测试”')?.conditions[0].expected).toBe('“商品标题”的输入框已显示“自动化测试”');
+    expect(rule('When', '在“产品或服务品类”级联选择框中，按顺序选择“1134”→“工厂资质”')?.conditions[0].expected).toBe('在“产品或服务品类”级联选择框中已选择“1134”→“工厂资质”');
+    expect(rule('When', '“贵重物品”切换为“是”')?.conditions[0].expected).toBe('“贵重物品”已切换为“是”');
+    expect(rule('When', '“售后服务”勾选“A”和“B”')?.conditions[0].expected).toBe('“售后服务”已勾选“A”和“B”');
+    const upload = rule('When', '批量上传“商品主图”，图片URL依次为：“https://a.example/1.jpg”、“https://a.example/2.jpg”');
+    expect(upload?.conditions[0]).toMatchObject({ completion: 'upload', evidenceKind: 'page', expected: expect.stringContaining('2张新增图片预览') });
+    expect(rule('Given', '已登录中台')?.kind).toBe('login');
+    expect(rule('Given', '打开 https://example.com/list')).toMatchObject({ kind: 'precondition', conditions: [] });
+    expect(rule('Given', '已登录并打开 https://example.com/list 且存在商品')).toBeUndefined();
+    expect(rule('Then', '商品列表页的“商品信息”列中存在商品名称为“自动化测试”的记录')?.conditions[0].rule).toEqual({ type: 'rows-exist', column: '商品信息', text: '自动化测试' });
+  });
+
+  it('点击和按键只声明“页面已有对应响应”，无法确定的句式不由规则解释', () => {
+    expect(rule('When', '点击“食品生鲜”')?.conditions[0].expected).toContain('点击“食品生鲜”后，页面或区域已有对应响应');
+    expect(rule('When', '在价格设置表格第 1 行的“包含最小销售产品与数量”点击“最小销售产品”按钮')?.kind).toBe('interaction');
+    expect(rule('When', '按 Enter 键确认')?.kind).toBe('interaction');
+    for (const text of ['上传商详图片', '随便看看页面']) expect(rule('When', text)).toBeUndefined();
+    expect(rule('Then', '页面显示成功')).toBeUndefined();
+  });
+});
+
+describe('仅 TypeSafe 的运行', () => {
+  const form: Page = { url: 'https://example.com/', text: '表单', targets: [{ role: 'textbox', name: '商品标题' }], capture: {} };
+  const failingJudge = { async judge(): Promise<never> { throw new Error('HTTP 451'); } };
+
+  it('规则无法解释且没有 Agent 时直接受阻并提示改写', async () => {
+    const result = await executeStep(step('When', '随便看看页面'), { ...context(fakePort(form).port, undefined), entryUrl: 'https://example.com/' });
+    expect(result.execution === 'executed' && result.status).toBe('BLOCKED');
+    expect(result.execution === 'executed' && result.reason).toContain('改写');
+  });
+
+  it('判定服务失败时抛出不可用错误，不降级也不判定为 FAIL', async () => {
+    const ctx = { ...context(fakePort(form).port, undefined), judge: failingJudge, entryUrl: 'https://example.com/' };
+    await expect(executeStep(step('Given', '已登录中台'), ctx)).rejects.toBeInstanceOf(JudgeUnavailableError);
+  });
+
+  it('run 遇到判定服务失败后中止，其余步骤和场景记为未执行', async () => {
+    const feature = { title: 't', file: 'a.feature', scenarios: [
+      { title: '甲', line: 1, steps: [
+        { keyword: 'Given' as const, text: '本次访问地址为 "https://example.com/"', line: 2 },
+        { keyword: 'Given' as const, text: '已登录中台', line: 3 },
+        { keyword: 'Then' as const, text: '商品列表页的“商品信息”列中存在商品名称为“另一条”的记录', line: 4 },
+      ] },
+      { title: '乙', line: 5, steps: [{ keyword: 'Given' as const, text: '本次访问地址为 "https://example.com/"', line: 6 }] },
+    ] };
+    const directory = mkdtempSync(join(tmpdir(), 'bt-run-'));
+    directories.push(directory);
+    const { result } = await runFeature(feature, { port: fakePort(home).port, judge: failingJudge, digest: 'x', runsDirectory: directory, featureArgument: 'a.feature', continueOnFailure: true });
+    const steps = result.scenarios.flatMap(item => item.steps);
+    expect(result.status).toBe('BLOCKED');
+    expect(steps.filter(item => item.execution === 'not-run').length).toBe(2);
+    expect(steps.find(item => item.execution === 'executed' && item.status === 'BLOCKED')).toMatchObject({ reason: expect.stringContaining('TypeSafe 判定服务不可用') });
   });
 });

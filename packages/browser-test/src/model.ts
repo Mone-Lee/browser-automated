@@ -78,6 +78,23 @@ export async function createAgentModel(onRequest: (notice: AgentRequestNotice) =
   };
 }
 
+/** 页签与菜单必须由步骤完整指名，不能用共享关键词把字段操作替换为其他模块入口。 */
+export function matchesNavigationTarget(target: Observation['targets'][number], step: string): boolean {
+  if (!['tab', 'menuitem'].includes(target.role ?? '')) return true;
+  const label = (target.control?.label ?? target.name).trim().replace(/\s+[（(]?\d+[）)]?$|[（(]\d+[）)]$/u, '').replace(/\s+/gu, '');
+  return Boolean(label) && step.replace(/\s+/gu, '').includes(label);
+}
+
+/** 比较页面语义和滚动位置，忽略每次快照重新生成的编号、引用及证据时间。 */
+export function observationProgressKey(observation: Observation): string {
+  return JSON.stringify([
+    observation.url, observation.capture,
+    observation.targets.map(({ id, ref, ...target }) => target),
+    observation.evidence.filter(item => ['body-text', 'table-rows', 'tab-states', 'scroll-positions'].includes(item.source))
+      .map(item => [item.source, item.actual]),
+  ]);
+}
+
 /**
  * 为模型生成受大小限制的观测副本：按当前步骤排序候选，并将重复结构路径压缩为分组编号。
  * 原始观测、证据和执行用的真实定位路径保持不变；发生裁剪时显式标记，不能据此证明目标不存在。
@@ -142,9 +159,12 @@ export function describeObservation(observation: Observation, scope = '') {
       observationId: observation.id, url: observation.url, capture,
       // 分组和区域共用同一编号表，因此上传分组与所属字段相同时仍能关联；上传元数据通过副本压缩。
       // 不向模型传递执行用的真实选择器，也不修改原始控件；值、状态、候选编号及其他判定信息继续保留。
-      targets: targets.map(({ id, role, name, control, value, checked, selected, disabled, readOnly, selection, optionPanel, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, selected, disabled, readOnly, selection, optionPanel, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
+      targets: targets.map(({ id, role, name, control, value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, selection, selected, optionPanel, cascade, tableRow, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, selection, selected, optionPanel, cascade: cascade ? { ...cascade, panel: pathId(cascade.panel) } : undefined, tableRow, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
       rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
       pageText, tableRows,
+      // 新增项来自宿主对动作前后控件的差集；采集不完整时不能用于证明新增。
+      actionChanges: evidence('action-changes'),
+      clickResponse: evidence('click-response'),
       // 不再重复传递完整表格布局；表格布局与行文本高度重复；需要完整布局的宿主规则仍直接使用原始观测。
       tableStructureOmitted: Boolean(evidence('table-structure')),
       tabStates: evidence('tab-states'), navigationHistory: evidence('navigation-history'),

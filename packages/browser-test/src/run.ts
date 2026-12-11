@@ -9,6 +9,7 @@ import { entryUrlOf, executeStep, originOf, prepareStepIntents, type ExecutionCo
 import type { ParsedFeature } from './feature.js';
 import type { ModelClient } from './model.js';
 import type { JudgeClient } from './typesafe-judge.js';
+import { JudgeUnavailableError } from './judge-errors.js';
 import { createRunDirectory, writeReport } from './report.js';
 import type { EvidenceRecord, FeatureResult, Observation, ScenarioResult, StepIntent, StepResult, Verdict } from './types.js';
 
@@ -92,6 +93,22 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
     trace(`progress ${line}`);
     options.log?.(line);
   };
+  // 请求文件用完即删；把每次回复与请求摘要留在运行目录，事后能还原 Agent 当时返回了什么。
+  const exchangesPath = join(directory, 'agent-exchanges.jsonl');
+  const model: ModelClient | undefined = options.model && {
+    async json(system, input, timeoutMs) {
+      const data = (input ?? {}) as { step?: unknown; scenario?: unknown; steps?: unknown[]; observation?: { observationId?: unknown } };
+      const request = { step: data.step, scenario: data.scenario, steps: data.steps?.length, observationId: data.observation?.observationId };
+      try {
+        const reply = await options.model!.json(system, input, timeoutMs);
+        appendFileSync(exchangesPath, `${JSON.stringify({ at: new Date().toISOString(), request, reply })}\n`, { mode: 0o600 });
+        return reply;
+      } catch (error) {
+        appendFileSync(exchangesPath, `${JSON.stringify({ at: new Date().toISOString(), request, error: error instanceof Error ? error.message : String(error) })}\n`, { mode: 0o600 });
+        throw error;
+      }
+    },
+  };
   log(`开始执行流程：共 ${feature.scenarios.length} 个场景`);
   const observations = new Map<string, Observation>();
   const counters = { observation: 0 };
@@ -100,9 +117,17 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
   const scenarios: ScenarioResult[] = [];
   let declaredUrl: string | undefined;
   let intentsPrepared = false;
+  // 判定服务不可用后不再继续：后续步骤与场景都记为未执行，避免部分结果混入不同判定方式。
+  let abortReason: string | undefined;
 
   for (const [scenarioIndex, scenario] of feature.scenarios.entries()) {
     const label = `[场景 ${scenarioIndex + 1}/${feature.scenarios.length}「${scenario.title}」]`;
+    if (abortReason) {
+      const skipped = scenario.steps.map((item): StepResult => ({ source: { file: feature.file, scenario: scenario.title, line: item.line, original: `${item.keyword} ${item.text}` }, execution: 'not-run', reason: abortReason! }));
+      scenarios.push({ title: scenario.title, status: 'BLOCKED', steps: skipped });
+      log(`${label} 未执行：${abortReason}`);
+      continue;
+    }
     log(`${label} 开始，共 ${scenario.steps.length} 个步骤`);
     trace(`scenario ${scenario.title} (line ${scenario.line})`);
     const steps = withSemantics(scenario.steps);
@@ -125,7 +150,7 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
 
     // 同一 feature 的步骤意图只在首个可执行场景前批量预热一次，避免各场景重复请求模型。
     // 仅预热语义完整且入口同源的场景；多入口或缺入口的用例会在各自执行时按既有门禁返回 BLOCKED，不能混入同一批上下文。
-    if (!intentsPrepared && options.model) {
+    if (!intentsPrepared && model) {
       intentsPrepared = true;
       const items = feature.scenarios.flatMap(item => {
         const semanticSteps = withSemantics(item.steps);
@@ -134,12 +159,12 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
       });
       await trackProgress(`${label} [准备步骤]`, log, async progress => {
         progress('等待当前 Agent 批量解释步骤');
-        await prepareStepIntents(items, options.model!, intentCache, limits.stepMs, trace);
+        await prepareStepIntents(items, model!, intentCache, limits.stepMs, trace);
       });
       log(`${label} 步骤准备完成，开始逐步执行`);
     }
     const context: ExecutionContext = {
-      port: options.port, model: options.model, judge: options.judge, file: feature.file, scenario: scenario.title,
+      port: options.port, model, judge: options.judge, file: feature.file, scenario: scenario.title,
       shotsDir: join(directory, 'shots'), trace, observations, counters, limits, intentCache,
       confirmedEntryUrls: [...new Set(feature.scenarios.flatMap(item => withSemantics(item.steps)?.flatMap(step => entryUrlOf(step) ?? []) ?? []))],
     };
@@ -152,22 +177,31 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
         log(`${stepLabel} 未执行：${stopped}`);
         continue;
       }
-      const result = await trackProgress(stepLabel, log, progress => {
-        context.progress = progress;
-        context.model = options.model && {
-          async json(system, input, timeoutMs) {
-            progress('等待当前 Agent 解释或判定');
-            const reply = await options.model!.json(system, input, timeoutMs);
-            progress('处理当前 Agent 返回的结果');
-            return reply;
-          },
-        };
-        return executeStep(step, context);
-      });
+      const started = Date.now();
+      let result: StepResult;
+      try {
+        result = await trackProgress(stepLabel, log, progress => {
+          context.progress = progress;
+          context.model = model && {
+            async json(system, input, timeoutMs) {
+              progress('等待当前 Agent 解释或判定');
+              const reply = await model!.json(system, input, timeoutMs);
+              progress('处理当前 Agent 返回的结果');
+              return reply;
+            },
+          };
+          return executeStep(step, context);
+        });
+      } catch (error) {
+        if (!(error instanceof JudgeUnavailableError)) throw error;
+        abortReason = `TypeSafe 判定服务不可用，已中止本次运行：${error.message}`;
+        result = { source: { file: feature.file, scenario: scenario.title, line: step.line, original: `${step.keyword} ${step.text}` }, execution: 'executed', status: 'BLOCKED', durationMs: Date.now() - started, reason: abortReason, actions: [], checks: [] };
+      }
       results.push(result);
       if (result.execution === 'executed') {
         log(`${stepLabel} ${result.status === 'PASS' ? '执行成功' : result.status === 'FAIL' ? '执行失败' : '执行受阻'} ${result.status}（${(result.durationMs / 1000).toFixed(1)} 秒）${result.reason ? `：${result.reason}` : ''}`);
-        if (result.status !== 'PASS' && !options.continueOnFailure) stopped = `同场景第 ${step.line} 行${result.status === 'FAIL' ? '断言失败' : '被阻塞'}`;
+        if (abortReason) stopped = abortReason;
+        else if (result.status !== 'PASS' && !options.continueOnFailure) stopped = `同场景第 ${step.line} 行${result.status === 'FAIL' ? '断言失败' : '被阻塞'}`;
       }
     }
     declaredUrl ??= context.entryUrl;

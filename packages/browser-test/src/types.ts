@@ -90,14 +90,22 @@ export interface ObservationTarget {
   /** 页面上实际采集的表单值，不包含密码、隐藏字段或文件内容。 */
   value?: string;
   checked?: boolean;
+  disabled?: boolean;
+  focused?: boolean;
   readOnly?: boolean;
+  /** 只暴露已观测的可滚动下拉容器，不让 Agent 提交任意滚动选择器。 */
+  scroll?: { top: number; height: number; scrollHeight: number };
+  /** 属于原生表单的普通输入框不能通过独立回车步骤隐式提交整张表单。 */
+  enterSubmitsForm?: boolean;
   /** 选择状态来自组件本身，搜索框的输入值不能替代已选值。 */
-  selection?: { native: boolean; multiple: boolean; expanded: boolean; panel?: string; selected: string[] };
-  /** 选项所属的下拉面板编号，用于区分不同字段的同名选项。 */
+  selection?: { native: boolean; multiple: boolean; expanded: boolean; panel?: string; selected: string[]; options?: Array<{ label: string; value: string; disabled: boolean }> };
   optionPanel?: string;
+  /** 级联节点所属面板及从 0 开始的菜单列，只沿原文路径逐层选择。 */
+  cascade?: { panel: string; level: number };
   /** 下拉选项或级联菜单路径项的实际选中状态，不以焦点或悬停代替。 */
   selected?: boolean;
-  disabled?: boolean;
+  /** 表格控件所在的表格、行及是否为表头，不按页面输入框顺序猜测业务行。 */
+  tableRow?: { table: number; row: number; header: boolean; /** 排除表头和占位行后，从 1 开始的数据行次序。 */ position?: number };
   /** 文件输入可隐藏；scope 关联可在输入框卸载后继续观察的上传区域，不把文件选中等同于上传成功。 */
   upload?: { accept: string; multiple: boolean; files: string[]; previews: string[]; pending: boolean; errors: string[]; group?: string; slot?: number; scope?: string };
   /** 记录控件所在行、字段等上下文，用于区分同名操作及关联业务对象。 */
@@ -137,12 +145,14 @@ export type AtomicAction =
   | { type: 'open'; url: string }
   | { type: 'click'; targetId: string }
   | { type: 'fill'; targetId: string; value: string }
+  | { type: 'select-option'; targetId: string; option: string; mode?: 'select' | 'deselect' | 'exclusive' }
+  | { type: 'set-checked'; targetId: string; checked: boolean }
   /** 按原文顺序下载图片并交给已观测的文件输入；不接受本地路径或脚本。 */
   | { type: 'upload'; targetId: string; urls: string[]; /** 多槽位时按 URL 顺序列出目标，首项须等于 targetId。 */ targetIds?: string[] }
   | { type: 'press'; key: string }
   | { type: 'scroll'; direction: 'up' | 'down' | 'left' | 'right' }
   /** 仅滚动最新观测中的元素进入视野，不点击或改变业务数据。 */
-  | { type: 'scroll'; targetId: string }
+  | { type: 'scroll'; targetId: string; /** 指定时滚动容器内容，省略时仅将元素滚入视野。 */ direction?: 'up' | 'down' }
   /** 仅滚动最新观测中经校验的表格单元格，不接受模型提供的选择器。 */
   | { type: 'scroll'; table: number; row: number; column: number }
   | { type: 'wait'; milliseconds: number };

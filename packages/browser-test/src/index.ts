@@ -24,3 +24,5 @@ export { createTypeSafeJudge } from './typesafe-judge.js';
 export type { JudgeClient, JudgeInput } from './typesafe-judge.js';
 export { judgeConditions, aggregate } from './verdict.js';
 export type * from './types.js';
+export { ruleIntent } from './step-rules.js';
+export { JudgeUnavailableError } from './judge-errors.js';
