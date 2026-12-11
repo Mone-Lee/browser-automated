@@ -2,7 +2,7 @@
 /** 提供 XMind 导入、多来源用例引导生成、Gherkin 解析与 Web 用例执行（run）入口。 */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { VERSION, importXMind } from '../index.js';
 import { createInterface } from 'node:readline/promises';
@@ -31,6 +31,7 @@ const help = `browser-test ${VERSION}
   browser-test feature todos <草案名> [--id <编号>]
   browser-test feature resolve <草案名> <编号> keep|delete|"<Given|When|Then|And 完整步骤>"
   browser-test run <feature 文件> [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]
+  browser-test reply <agent-request 中的 responseFile> --select <目标编号> [--value <原文中的填写值>] | --blocked <原因> | --handoff <说明> | --result <JSON> | --result-file <JSON 文件>
   browser-test --help
   browser-test --version
 
@@ -123,6 +124,10 @@ async function main(args: string[]): Promise<void> {
   }
   if (args[0] === 'run') {
     await runFeatureCommand(args.slice(1));
+    return;
+  }
+  if (args[0] === 'reply') {
+    await replyToRequest(args.slice(1));
     return;
   }
   if (args[0] === 'feature') {
@@ -305,6 +310,37 @@ async function runFeatureCommand(args: string[]): Promise<void> {
   } finally {
     await model.close();
   }
+}
+
+/**
+ * 回复 run 发出的 agent-request：校验请求仍有效后，原子写入同编号的回复文件。
+ * 让当前 Agent 用一条命令回复，不必为拼装 JSON 或解析步骤原文临时编写脚本；
+ * 简写只表达选择，动作类型、上传地址与写入依据由 run 按步骤原文确定并校验。
+ */
+async function replyToRequest(args: string[]): Promise<void> {
+  const [responseFile, ...rest] = args;
+  if (!responseFile?.endsWith('.response.json')) throw new Error('用法：browser-test reply <responseFile> --select <目标编号> [--value <值>] | --blocked <原因> | --handoff <说明> | --result <JSON> | --result-file <JSON 文件>');
+  const options = new Map<string, string>();
+  for (let index = 0; index < rest.length; index += 2) {
+    const name = rest[index];
+    const value = rest[index + 1];
+    if (!['--select', '--value', '--blocked', '--handoff', '--result', '--result-file'].includes(name) || value === undefined || options.has(name)) throw new Error(`回复参数无效：${name ?? ''}`);
+    options.set(name, value);
+  }
+  const modes = ['--select', '--blocked', '--handoff', '--result', '--result-file'].filter(name => options.has(name));
+  if (modes.length !== 1 || (options.has('--value') && !options.has('--select'))) throw new Error('必须且只能使用 --select、--blocked、--handoff、--result、--result-file 之一；--value 仅与 --select 同用');
+  const request = JSON.parse(await readFile(responseFile.replace(/\.response\.json$/u, '.request.json'), 'utf8')) as { id?: string; expiresAt?: string };
+  if (!request.id) throw new Error('请求文件缺少编号，无法回复');
+  if (!request.expiresAt || !Number.isFinite(Date.parse(request.expiresAt)) || Date.parse(request.expiresAt) <= Date.now()) throw new Error('该请求已过期或缺少有效截止时间，不能回复');
+  let result: unknown;
+  if (options.has('--select')) result = options.has('--value') ? { select: options.get('--select'), value: options.get('--value') } : { select: options.get('--select') };
+  else if (options.has('--blocked')) result = { blocked: options.get('--blocked') };
+  else if (options.has('--handoff')) result = { handoff: options.get('--handoff') };
+  else if (options.has('--result')) result = JSON.parse(options.get('--result')!);
+  else result = JSON.parse(await readFile(options.get('--result-file')!, 'utf8'));
+  await writeFile(`${responseFile}.tmp`, JSON.stringify({ id: request.id, result }), { mode: 0o600 });
+  await rename(`${responseFile}.tmp`, responseFile);
+  console.log('已回复');
 }
 
 /** 打印按步骤统计的结果摘要与报告位置，并按 0=PASS、1=FAIL、2=BLOCKED 设置退出码。 */
