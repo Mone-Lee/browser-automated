@@ -434,8 +434,13 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         const current = after.get(key);
         return JSON.stringify(prior) === JSON.stringify(current) ? [] : [{ before: prior, after: current }];
       });
-      // 优先保留字段值变化，避免隐藏的下拉选项挤掉已选值；缺失或截断不能证明控件消失。
-      changes.sort((a, b) => Number(b.before?.value !== b.after?.value) - Number(a.before?.value !== a.after?.value));
+      // 优先保留同一控件的实际值变化及可见变化；隐藏控件的新增、消失不能当作值变化挤掉页面响应。
+      // 缺失或截断不能证明控件消失，最终结论仍由判定器结合完整性标记核验。
+      const changePriority = (change: typeof changes[number]) =>
+        change.before && change.after && change.before.value !== change.after.value ? 4
+          : change.before && change.after && change.before.visible !== change.after.visible ? 3
+            : change.after?.visible ? 2 : change.before?.visible ? 1 : 0;
+      changes.sort((a, b) => changePriority(b) - changePriority(a));
       observation.evidence.push({ id: `${observation.id}-click-response`, kind: 'page', source: 'click-response', actual: {
         beforeObservationId: clickBaseline.id, beforeUrl: clickBaseline.url, afterUrl: observation.url,
         samePage: clickBaseline.url === observation.url,
