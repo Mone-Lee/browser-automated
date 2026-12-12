@@ -97,6 +97,10 @@ export interface ObservationTarget {
   scroll?: { top: number; height: number; scrollHeight: number };
   /** 属于原生表单的普通输入框不能通过独立回车步骤隐式提交整张表单。 */
   enterSubmitsForm?: boolean;
+  /** 日期输入的分组和位置用于区分范围起止值；inputType 为 datetime 时表示已观测到时间面板的自定义日期时间框，使用空格分隔日期与时间。只读控件改用已观测的日历面板。 */
+  date?: { group: string; position: number; inputType: string; readOnly: boolean; min: string; max: string };
+  dateCell?: { value: string };
+  dateConfirm?: boolean;
   /** 选择状态来自组件本身，搜索框的输入值不能替代已选值。 */
   selection?: { native: boolean; multiple: boolean; expanded: boolean; panel?: string; selected: string[]; options?: Array<{ label: string; value: string; disabled: boolean }> };
   optionPanel?: string;
@@ -147,6 +151,8 @@ export type AtomicAction =
   | { type: 'open'; url: string }
   | { type: 'click'; targetId: string }
   | { type: 'fill'; targetId: string; value: string }
+  /** 日期值保留原文，由宿主严格归一化；范围起止框分别执行并核验。 */
+  | { type: 'fill-date'; targetId: string; value: string }
   | { type: 'select-option'; targetId: string; option: string; mode?: 'select' | 'deselect' | 'exclusive' }
   | { type: 'set-checked'; targetId: string; checked: boolean }
   /** 按原文顺序下载图片并交给已观测的文件输入；不接受本地路径或脚本。 */

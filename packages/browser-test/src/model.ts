@@ -90,7 +90,7 @@ export function observationProgressKey(observation: Observation): string {
   return JSON.stringify([
     observation.url, observation.capture,
     observation.targets.map(({ id, ref, ...target }) => target),
-    observation.evidence.filter(item => ['body-text', 'table-rows', 'tab-states', 'scroll-positions'].includes(item.source))
+    observation.evidence.filter(item => ['body-text', 'table-rows', 'tab-states', 'scroll-positions', 'date-panels'].includes(item.source))
       .map(item => [item.source, item.actual]),
   ]);
 }
@@ -146,7 +146,7 @@ export function describeObservation(observation: Observation, scope = '') {
     return (quotedMatch ? 24 : 0) + (item.role === 'dialog' && /弹窗|对话框/u.test(scope) ? 24 : 0) + (label && scope.includes(label) ? 8 : 0) + (field && scope.includes(field) ? 12 : 0) + phrases.filter(term => label.includes(term)).length * 2 + terms.filter(term => `${label} ${field ?? ''} ${item.context ?? ''}`.includes(term)).length * 4 + (item.visible ? 2 : 0);
   };
   const targets = [...candidates].sort((a, b) => score(b) - score(a));
-  // 表单分组和上传区域可能重复携带很长的结构路径，挤占观测预算并导致其他候选被裁掉。
+  // 表单分组、上传区域和日期分组可能重复携带很长的结构路径，挤占观测预算并导致其他候选被裁掉。
   // 映射表仅在本次观测描述中使用，不跨观测复用；实际动作仍以目标编号查找宿主保存的原始定位信息。
   const paths = new Map<string, string>();
   // 同一路径始终返回同一短编号，不同路径使用不同编号，保留分组相等关系；空路径不生成虚假的分组。
@@ -186,9 +186,9 @@ export function describeObservation(observation: Observation, scope = '') {
     const contexts = [...new Set(targets.flatMap(item => contextOf(item) ? [contextOf(item)!] : []))];
     return {
       observationId: observation.id, url: observation.url, capture,
-      // 分组和区域共用同一编号表，因此上传分组与所属字段相同时仍能关联；上传元数据通过副本压缩。
+      // 分组和区域共用同一编号表，因此上传分组与所属字段相同时仍能关联；日期、上传元数据通过副本压缩。
       // 不向模型传递执行用的真实选择器，也不修改原始控件；值、状态、候选编号及其他判定信息继续保留。
-      targets: targets.map(({ id, role, name, control, value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, selection, selected, optionPanel, cascade, tableRow, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, selection, selected, optionPanel, cascade: cascade ? { ...cascade, panel: pathId(cascade.panel) } : undefined, tableRow, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(tableRow && (selectionScope || projectedTables.has(tableRow.table)) ? `表格${tableRow.table}行${tableRow.row}` : context) + 1}` : undefined, href, visible })),
+      targets: targets.map(({ id, role, name, control, value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, date, dateCell, dateConfirm, selection, selected, optionPanel, cascade, tableRow, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, date: date ? { ...date, group: pathId(date.group) } : undefined, dateCell, dateConfirm, selection, selected, optionPanel, cascade: cascade ? { ...cascade, panel: pathId(cascade.panel) } : undefined, tableRow, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(tableRow && (selectionScope || projectedTables.has(tableRow.table)) ? `表格${tableRow.table}行${tableRow.row}` : context) + 1}` : undefined, href, visible })),
       rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
       pageText, tableRows: tableProjection.length ? [] : tableRows, tableProjection,
       // 勾选断言需要完整行状态；单独保留紧凑副本，避免长商品行文本挤掉表头或后续行的实际勾选值。
@@ -198,7 +198,7 @@ export function describeObservation(observation: Observation, scope = '') {
       clickResponse: evidence('click-response'),
       // 不再重复传递完整表格布局；表格布局与行文本高度重复；需要完整布局的宿主规则仍直接使用原始观测。
       tableStructureOmitted: Boolean(evidence('table-structure')),
-      tabStates: evidence('tab-states'), navigationHistory: evidence('navigation-history'),
+      datePanelOpen: evidence('date-panels'), tabStates: evidence('tab-states'), navigationHistory: evidence('navigation-history'),
       // actionHistory 仅在模型输入中使用，供模型判断本步实际做过什么，避免在模型输出中重复传递完整动作记录
       // 动作目标只保留编号和名称，长定位路径不参与判定，避免挤掉当前控件状态和正文。
       actionHistory: (evidence('action-history') as ActionRecord[] | undefined)?.map(({ target, targets, ...record }) => ({

@@ -1,4 +1,5 @@
-/** 基于最新控件状态规划上传、选择和表格勾选；每次只产生一个受门禁约束的动作，并确定性核验直接结果。 */
+/** 基于最新控件状态规划上传、日期、选择和表格勾选；每次只产生一个受门禁约束的动作，并确定性核验直接结果。 */
+import { normalizeDateInputValue } from '#browser-core/date-option';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, ObservationTarget, StepCondition, StepIntent } from './types.js';
 
 /** 仅保留紧邻上一步成功填写的输入身份，不跨场景继承焦点或输入值。 */
@@ -51,7 +52,7 @@ export function verifyControlCondition(intent: StepIntent, observation: Observat
   return [{ conditionId: condition.id, by: 'rule', status: passed ? 'PASS' : 'BLOCKED', actual: target, evidenceIds: [`${observation.id}-targets`] }];
 }
 
-/** 把明确的选择和勾选步骤转成单次动作；语义或范围不明确时交回 Agent，不扩大对象范围。 */
+/** 把明确的日期、选择和勾选步骤转成单次动作；语义或范围不明确时交回 Agent，不扩大对象范围。 */
 export function planControlAction(intent: StepIntent, observation: Observation, history: ActionRecord[], pendingInput?: PendingInput): ActionDecision | undefined {
   if (intent.semantic !== 'When') return undefined;
   const text = intent.source.original;
@@ -70,7 +71,7 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     return blocked(`当前页面没有可定位的第 ${requestedRow[1]} 个数据行，请先完成生成表格行的前置步骤`);
   }
   if (!fieldTargets.length) {
-    const hidden = fields.filter(item => item.control && !item.disabled && (item.selection || item.upload || ['button', 'textbox', 'spinbutton', 'searchbox'].includes(item.role ?? '')));
+    const hidden = fields.filter(item => item.control && !item.disabled && (item.selection || item.upload || item.date || ['button', 'textbox', 'spinbutton', 'searchbox'].includes(item.role ?? '')));
     // 同一字段有多个上传入口且都不在视口内时，先滚动到第一个入口，再重新观察页面，解决入口存在却无法定位的问题。
     const uploadSlots = hidden.filter(item => item.role === 'file' && item.upload?.group);
     const first = hidden.length === 1 ? hidden[0] : /上传/u.test(text) && uploadSlots.length
@@ -82,7 +83,7 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
   // 表格普通输入只接受原文明确的一列一值；组合单元格仍由 Agent 根据当前行内控件决定。
   const rowInput = requestedRow && /的[「“"]([^」”"]+)[」”"](?:输入|填写)[「“"]([^」”"]+)[」”"]$/u.exec(text);
   if (rowInput) {
-    const inputs = fieldTargets.filter(item => ['textbox', 'spinbutton', 'searchbox'].includes(item.role ?? ''));
+    const inputs = fieldTargets.filter(item => ['textbox', 'spinbutton', 'searchbox'].includes(item.role ?? '') && !item.date);
     if (inputs.length === 1 && new Set(fields.map(item => item.tableRow?.table)).size === 1) {
       const input = inputs[0];
       if (input.disabled || input.readOnly) return blocked('指定表格单元格不可输入');
@@ -147,6 +148,44 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     if (!next) return check();
     if (next.disabled) return blocked('要求勾选的行已禁用');
     return { ...base, kind: 'act', action: { type: 'set-checked', targetId: next.id, checked: rows.indexOf(next) < count }, write: write('对应数据行达到要求的勾选状态') };
+  }
+
+  const dateInputs = fieldTargets.filter(item => item.date);
+  const rawDates = quotes.slice(1).filter(item => normalizeDateInputValue(item) !== null);
+  if (!rawDates.length) {
+    const value = /(?:选择|输入|填写|设置为?)\s*(.+)$/u.exec(text)?.[1].trim();
+    if (value && normalizeDateInputValue(value) !== null) rawDates.push(value);
+  }
+  if (dateInputs.length && rawDates.length) {
+    if (new Set(dateInputs.map(item => item.date!.group)).size !== 1) return blocked('日期字段无法唯一关联到同一个日期控件');
+    const inputs = [...dateInputs].sort((a, b) => a.date!.position - b.date!.position);
+    if (inputs.length !== rawDates.length) return blocked('日期范围必须明确提供起止日期，不能只填写一端');
+    const desired = rawDates.map((item, index) => normalizeDateInputValue(item, inputs[index].date!.inputType));
+    if (desired.some(item => !item)) return blocked('日期或时间不符合控件格式');
+    if (desired.length === 2 && desired[0]! > desired[1]!) return blocked('日期范围的结束日期早于开始日期');
+    const index = inputs.findIndex((item, index) => normalizeDateInputValue(item.value ?? '', item.date!.inputType) !== desired[index]);
+    if (index < 0) {
+      const open = observation.evidence.find(item => item.source === 'date-panels')?.actual === true;
+      if (!open) return check();
+      const confirms = targets.filter(item => item.dateConfirm);
+      if (confirms.length === 1) return confirms[0].disabled ? blocked('日期确认按钮不可用，不能将临时输入值视为已提交')
+        : { ...base, kind: 'act', action: { type: 'click', targetId: confirms[0].id }, write: write('日期选择面板已关闭') };
+      return { ...base, kind: 'act', action: { type: 'press', key: 'Escape' } };
+    }
+    const input = inputs[index];
+    if (input.disabled) return blocked('日期输入已禁用');
+    // 自定义文本框先展开一次，以真实面板识别是否需要时分秒，避免日期时间框拒绝只有日期的输入。
+    if (!['date', 'datetime-local'].includes(input.date!.inputType)
+      && observation.evidence.find(item => item.source === 'date-panels')?.actual !== true
+      && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'click' && item.target?.ref === input.ref)) {
+      return { ...base, kind: 'act', action: { type: 'click', targetId: input.id } };
+    }
+    if (!input.date!.readOnly) return { ...base, kind: 'act', action: { type: 'fill-date', targetId: input.id, value: rawDates[index] }, write: write('对应日期输入已接收指定日期') };
+    const cells = targets.filter(item => item.dateCell?.value === desired[index]!.slice(0, 10));
+    if (cells.length === 1) return cells[0].disabled ? blocked('目标日期不可选')
+      : { ...base, kind: 'act', action: { type: 'click', targetId: cells[0].id }, write: write('对应日期输入已选择指定日期') };
+    if (!history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'click' && item.target?.ref === input.ref)) return { ...base, kind: 'act', action: { type: 'click', targetId: input.id } };
+    return undefined;
   }
 
   if (!/选择|勾选|选中|切换|开启|关闭|启用|停用/u.test(text)) return undefined;
@@ -249,7 +288,7 @@ export function verifyControlAction(decision: ActionDecision, before: Observatio
       && target.selection.selected.includes(label) === (combos[0].selection!.multiple ? !previous.selected : true);
     return [{ conditionId: condition.id, by: 'rule', status: passed ? 'PASS' : 'BLOCKED', actual: target ?? '无法关联选项所属选择框', evidenceIds: [`${after.id}-targets`] }];
   }
-  if (!['set-checked', 'select-option', 'upload'].includes(decision.action.type)) return undefined;
+  if (!['set-checked', 'select-option', 'fill-date', 'upload'].includes(decision.action.type)) return undefined;
   const action = decision.action;
   if (action.type === 'upload') {
     const states = (action.targetIds ?? [action.targetId]).map(id => {
@@ -274,6 +313,6 @@ export function verifyControlAction(decision: ActionDecision, before: Observatio
   const passed = !!target && !target.disabled && (action.type === 'set-checked' ? target.checked === action.checked
     : action.type === 'select-option' ? action.mode === 'deselect' ? !target.selection?.selected.includes(action.option)
       : target.selection?.selected.includes(action.option) && (action.mode !== 'exclusive' || target.selection.selected.length === 1)
-      : false);
+      : action.type === 'fill-date' && normalizeDateInputValue(target.value ?? '', target.date?.inputType) === normalizeDateInputValue(action.value, target.date?.inputType));
   return [{ conditionId: condition.id, status: passed ? 'PASS' : 'BLOCKED', by: 'rule', actual: target ?? '动作后无法唯一关联原控件', evidenceIds: [`${after.id}-targets`] }];
 }

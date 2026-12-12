@@ -45,6 +45,10 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     if (!urls.length || !clause || clause === text) return undefined;
     return single('interaction', clause, `${clause}后，对应区域出现${urls.length}张新增图片预览，上传完成且无错误`, { completion: 'upload' });
   }
+  // 日期范围必须保留两端取值，交由日期动作层核验格式、先后顺序及面板关闭状态。
+  if (/^“[^”]+”选择“\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?”到“\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?”$/u.test(text)) {
+    return single('interaction', text, `${text}后，对应日期范围的起止值均已生效且日期选择面板已关闭`);
+  }
   if (/^在查询结果表格中，勾选表格首行的全选复选框$/u.test(text)) {
     return single('interaction', text, '查询结果表格的表头全选复选框已勾选');
   }

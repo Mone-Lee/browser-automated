@@ -2,6 +2,7 @@
  * browser-opt 日期选择动作工具，负责 DatePicker 类控件的日期归一化、填充、面板兜底和结果确认。
  */
 import type { BrowserAgent } from '#browser-core/agent';
+import { normalizeDateOption } from '#browser-core/date-option';
 import type { DeterministicAction, SnapshotEvidence } from '../../../type.js';
 import { findTextboxRef } from '../../../utils.js';
 import { captureTransientSnapshot } from '../../evidence.js';
@@ -13,11 +14,11 @@ interface DateSelection {
 
 /** 判断 select-option 动作是否应交给日期控件处理，并返回归一化后的日期或日期范围。 */
 export function resolveDateSelectOption(action: Extract<DeterministicAction, { type: 'select-option' }>): DateSelection | null {
-  const start = normalizeDateOption(action.option);
+  const start = normalizeDateOption(action.option, new Date(), true);
   if (!start || !isDateField(action.field)) {
     return null;
   }
-  const end = action.endOption ? normalizeDateOption(action.endOption) : null;
+  const end = action.endOption ? normalizeDateOption(action.endOption, new Date(), true) : null;
   if (action.endOption && !end) {
     return null;
   }
@@ -604,91 +605,6 @@ function buildDateInputCandidates(date: string, field: string | null): string[] 
 /** 只有字段明确表达日期时间或时间点语义时才按 DateTimePicker 填充，避免把泛称“时间”的日期字段误加时分秒。 */
 function isTimeLikeDateField(field: string | null): boolean {
   return Boolean(field && /日期时间|时间点|开播|直播时间|date\s*time|datetime|timestamp/i.test(field));
-}
-
-/** 将常见中文和数字日期描述转成 DatePicker 默认可接受的 YYYY-MM-DD。 */
-function normalizeDateOption(option: string, baseDate = new Date()): string | null {
-  const trimmed = option.trim();
-  const relativeDays: Record<string, number> = {
-    今天: 0,
-    今日: 0,
-    明天: 1,
-    明日: 1,
-    后天: 2,
-    大后天: 3,
-  };
-  if (Object.hasOwn(relativeDays, trimmed)) {
-    return formatDate(addDays(baseDate, relativeDays[trimmed] ?? 0));
-  }
-
-  const explicit = parseExplicitDate(trimmed, baseDate);
-  return explicit ? formatDate(explicit) : null;
-}
-
-/** 解析 7.1、0701、7月1日、2026-7-1、20260701 等常见口语日期。 */
-function parseExplicitDate(input: string, baseDate: Date): Date | null {
-  const normalized = input
-    .replace(/[号日]/g, '')
-    .replace(/年|\/|\.|-/g, '-')
-    .replace(/月/g, '-')
-    .trim();
-  const compact = input.replace(/[^\d]/g, '');
-  const currentYear = baseDate.getFullYear();
-
-  const ymd = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  if (ymd) {
-    return createValidDate(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]));
-  }
-
-  const md = normalized.match(/^(\d{1,2})-(\d{1,2})$/);
-  if (md) {
-    return createFutureBiasedDate(currentYear, Number(md[1]), Number(md[2]), baseDate);
-  }
-
-  if (/^\d{8}$/.test(compact)) {
-    return createValidDate(Number(compact.slice(0, 4)), Number(compact.slice(4, 6)), Number(compact.slice(6, 8)));
-  }
-
-  if (/^\d{4}$/.test(compact)) {
-    return createFutureBiasedDate(currentYear, Number(compact.slice(0, 2)), Number(compact.slice(2, 4)), baseDate);
-  }
-
-  return null;
-}
-
-/** 没写年份的日期用于预约场景时，如果已过去则自动滚到下一年。 */
-function createFutureBiasedDate(year: number, month: number, day: number, baseDate: Date): Date | null {
-  const date = createValidDate(year, month, day);
-  if (!date) {
-    return null;
-  }
-
-  const baseDay = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
-  return date < baseDay ? createValidDate(year + 1, month, day) : date;
-}
-
-/** 严格构造日期，避免 2 月 31 日被 JS 自动进位后误认为合法输入。 */
-function createValidDate(year: number, month: number, day: number): Date | null {
-  const date = new Date(year, month - 1, day);
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
-    return null;
-  }
-  return date;
-}
-
-/** 按 AntD DatePicker 默认格式输出日期。 */
-function formatDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-/** 基于本地时区做自然日加减，避免毫秒相加遇到夏令时边界产生偏移。 */
-function addDays(date: Date, days: number): Date {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
 }
 
 /** 下拉选择通常会收起选项列表，只保留字段和值文案，因此补充基于页面文案的确认。 */

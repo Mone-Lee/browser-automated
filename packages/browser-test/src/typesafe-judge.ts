@@ -199,7 +199,7 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
         }
         // 填写值与上传地址只来自原文，选择方只决定落在哪个控件。
         if (fillValue !== undefined && !done('fill')) {
-          for (const target of observation.targets.filter(item => item.visible && !item.disabled && !item.readOnly && ['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(item.role ?? '')).slice(0, 30)) {
+          for (const target of observation.targets.filter(item => item.visible && !item.disabled && !item.readOnly && !item.date && ['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(item.role ?? '')).slice(0, 30)) {
             options[`fill_${target.id}`] = `填写 ${target.role}「${target.name}」${target.control?.field ? `（字段：${target.control.field}）` : ''}${target.value ? `（当前值：${target.value}）` : ''}`;
           }
         }

@@ -17,6 +17,7 @@ import { createInterface } from 'node:readline/promises';
 import { createBrowserAgent, type BrowserAgent, type BrowserAgentFactory } from '#browser-core/agent';
 import { createManagedBrowserSessions } from '#browser-core/managed-session';
 import type { AtomicAction, Observation, ObservationTarget, TableView } from './types.js';
+import { normalizeDateInputValue } from '#browser-core/date-option';
 import { withImageUploadFiles } from './image-upload.js';
 import { findUploadTarget, uploadPreviewIdentities } from './control-actions.js';
 
@@ -70,6 +71,8 @@ interface ProbeResult {
   scrolls?: Array<{ index: number; top: number; left: number }>;
   /** 文本节点是否完整落在视口及所有裁剪容器内，仅用于排除截图未覆盖目标的情况。 */
   visualText?: Array<{ text: string; visible: boolean }>;
+  /** 日期面板是否仍可见，区分输入临时值与已完成选择。 */
+  datePanelOpen?: boolean;
 }
 
 const TEXT_LIMIT = 20_000;
@@ -199,14 +202,14 @@ const PROBE_SCRIPT = `(() => {
   // 同时采集显式按钮、组合框角色及常见下拉入口包装层，覆盖入口本身不是原生输入框的情况。
   // 合并后按元素引用去重：同一个元素命中多个选择器只处理一次；不同的包装层和内部输入框仍是不同目标。
   // 示例：一个元素同时带有组合框角色和下拉入口类名，只保留一份；若包装层内另有输入框，仍分别保留。
-  const controls = [...new Set([...document.querySelectorAll('input, textarea, select, [role="button"], [role="combobox"], .ant-select-selector, .el-select__wrapper, [role="radio"], [role="checkbox"], [role="switch"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="treeitem"], .ant-cascader-menu-item, .el-cascader-node, [role="option"], .ant-select-item-option, .el-select-dropdown__item, [role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap, .ant-upload-select, .el-upload, tr button, tr a, [role="row"] [role="button"], a[href]'), ...formEntries])].flatMap(element => {
+  const controls = [...new Set([...document.querySelectorAll('input, textarea, select, [role="button"], [role="combobox"], .ant-select-selector, .el-select__wrapper, [role="radio"], [role="checkbox"], [role="switch"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="treeitem"], .ant-cascader-menu-item, .el-cascader-node, [role="option"], .ant-select-item-option, .el-select-dropdown__item, .ant-picker-cell[title], .ant-picker-ok button, [role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap, .ant-upload-select, .el-upload, tr button, tr a, [role="row"] [role="button"], a[href]'), ...formEntries])].flatMap(element => {
     const type = (element.getAttribute('type') || '').toLowerCase();
     if (['hidden', 'password'].includes(type)) return [];
     const scrollable = element.matches('[role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap') && element.scrollHeight > element.clientHeight && element.clientHeight > 0;
     if (element.matches('[role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap') && !scrollable) return [];
     // 补采入口在观测中归为按钮，使其成为点击候选；这不会修改网页角色，也不会在采集阶段触发点击。
     const formEntry = formEntries.includes(element);
-    const role = scrollable ? 'scroll-container' : type === 'file' ? 'file' : element.matches('.ant-cascader-menu-item, .el-cascader-node') ? 'treeitem' : element.matches('.ant-select-item-option, .el-select-dropdown__item') ? 'option' : element.getAttribute('role') || (element.matches('a') ? 'link' : formEntry || element.matches('button, .ant-upload-select, .el-upload, .ant-select-selector, .el-select__wrapper') ? 'button' : element.matches('select') ? 'combobox' : type === 'radio' || type === 'checkbox' ? type : type === 'number' ? 'spinbutton' : type === 'search' ? 'searchbox' : 'textbox');
+    const role = scrollable ? 'scroll-container' : type === 'file' ? 'file' : element.matches('.ant-picker-cell[title]') ? 'button' : element.matches('.ant-cascader-menu-item, .el-cascader-node') ? 'treeitem' : element.matches('.ant-select-item-option, .el-select-dropdown__item') ? 'option' : element.getAttribute('role') || (element.matches('a') ? 'link' : formEntry || element.matches('button, .ant-upload-select, .el-upload, .ant-select-selector, .el-select__wrapper') ? 'button' : element.matches('select') ? 'combobox' : type === 'radio' || type === 'checkbox' ? type : type === 'number' ? 'spinbutton' : type === 'search' ? 'searchbox' : 'textbox');
     const labels = Array.from(element.labels || []);
     const uploadArea = type === 'file' ? element.closest('.ant-upload, .el-upload, [data-upload], [role="button"]') || labels.find(displayed) || element.parentElement : null;
     let uploadScope = uploadArea && (uploadArea.closest('.ant-upload-wrapper, .ant-upload-picture-card-wrapper') || uploadArea.parentElement);
@@ -236,9 +239,16 @@ const PROBE_SCRIPT = `(() => {
         && uploadScope.parentElement.querySelectorAll('input[type="file"]').length === 1
         && !uploadScope.parentElement.matches('form, body')) uploadScope = uploadScope.parentElement;
     }
+    const picker = element.closest('.ant-picker, .datepicker, .date-picker');
     const select = element.closest('.ant-select, .el-select');
     const nativeSelect = element.matches('select');
-    const disabled = element.disabled === true || element.getAttribute('aria-disabled') === 'true' || element.matches('.ant-select-item-option-disabled, .is-disabled');
+    const dateInput = element.matches('input') && (['date', 'datetime-local'].includes(type) || !!picker);
+    // 自定义日期时间框通常仍是文本输入；仅用当前控件的值、格式提示或其展开后的时间面板识别时间格式。
+    const pickerTime = picker && (/\\d{1,2}:\\d{2}/.test(element.value || '')
+      || /HH:mm|时.*分/.test(element.getAttribute('placeholder') || '')
+      || (picker.contains(document.activeElement) && Array.from(document.querySelectorAll('.ant-picker-dropdown')).filter(displayed).length === 1
+        && Array.from(document.querySelectorAll('.ant-picker-dropdown .ant-picker-time-panel')).some(displayed)));
+    const disabled = element.disabled === true || element.getAttribute('aria-disabled') === 'true' || element.matches('.ant-picker-cell-disabled, .ant-select-item-option-disabled, .is-disabled');
     const column = cell && headers.length === cells.length ? clean(headers[cells.indexOf(cell)]?.innerText) : '';
     const context = row ? clean(row.innerText) : '';
     const uploadLabel = uploadArea && clean(uploadArea.innerText || uploadArea.getAttribute('aria-label'));
@@ -252,7 +262,10 @@ const PROBE_SCRIPT = `(() => {
     const selector = selectorOf(element);
     return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, visible: actionable(clickElement), disabled, focused: document.activeElement === element, readOnly: element.readOnly === true, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
       ...(scrollable ? { scroll: { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight }, optionPanel: element.closest('[role="listbox"]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.querySelector('[role="listbox"][id]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.id || undefined } : {}),
-      ...(element.matches('input, textarea') ? { enterSubmitsForm: !!element.form && !select && type !== 'search' && !element.closest('[role="search"]') } : {}),
+      ...(element.matches('input, textarea') ? { enterSubmitsForm: !!element.form && !select && !picker && type !== 'search' && !element.closest('[role="search"]') } : {}),
+      ...(dateInput ? { date: { group: selectorOf(picker || element), position: picker ? Array.from(picker.querySelectorAll('input')).indexOf(element) : 0, inputType: !['date', 'datetime-local'].includes(type) && pickerTime ? 'datetime' : type, readOnly: element.readOnly, min: element.min || '', max: element.max || '' } } : {}),
+      ...(element.matches('.ant-picker-ok button') ? { dateConfirm: true } : {}),
+      ...(element.matches('.ant-picker-cell[title]') ? { dateCell: { value: element.getAttribute('title') } } : {}),
       ...(nativeSelect || role === 'combobox' ? { selection: { native: nativeSelect, multiple: nativeSelect ? element.multiple : !!select?.matches('.ant-select-multiple, .el-select--multiple'), expanded: element.getAttribute('aria-expanded') === 'true', panel: element.getAttribute('aria-controls') || element.getAttribute('aria-owns') || undefined,
         selected: nativeSelect ? Array.from(element.selectedOptions).map(option => option.label) : Array.from(select?.querySelectorAll('.ant-select-selection-item, .el-select__selected-item:not(.el-select__placeholder), .el-tag__content') || []).map(item => clean(item.getAttribute('title') || item.innerText)).filter(Boolean),
         ...(nativeSelect ? { options: Array.from(element.options).map(option => ({ label: option.label, value: option.value, disabled: option.disabled || option.parentElement?.disabled === true })) } : {})
@@ -351,7 +364,7 @@ const PROBE_SCRIPT = `(() => {
     }
   }
   // 显式返回截断标记，调用方据此避免把受限采样误认为完整页面内容。
-  return JSON.stringify({ text, rows, tabs, tables, controls, scrolls, visualText, textTruncated: fullText.length > text.length, rowsTruncated: allRows.length > rows.length });
+  return JSON.stringify({ text, rows, tabs, tables, controls, scrolls, visualText, datePanelOpen: Array.from(document.querySelectorAll('.ant-picker-dropdown, .el-picker-panel, [role="dialog"][data-datepicker]')).some(displayed), textTruncated: fullText.length > text.length, rowsTruncated: allRows.length > rows.length });
 })()`;
 
 // 仅识别可见的加载指示器；空列表文本本身不能用于判断加载状态。
@@ -367,14 +380,14 @@ const LOADING_SCRIPT = `(() => {
   });
 })()`;
 
-const ALLOWED_KEYS = new Set(['Enter', 'Escape', 'Tab', 'ArrowDown', 'ArrowUp']);
+const ALLOWED_KEYS = new Set(['Enter', 'Escape', 'Tab', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
 
 /** 解析 agent-browser eval 的输出：脚本返回 JSON 字符串，命令输出会再包一层 JSON。 */
 function parseProbeOutput(output: string): ProbeResult {
   let value: unknown = JSON.parse(output.trim());
   if (typeof value === 'string') value = JSON.parse(value);
   const probe = value as Partial<ProbeResult>;
-  return { text: probe.text ?? '', rows: probe.rows ?? [], tabs: probe.tabs ?? [], tables: probe.tables ?? [], controls: probe.controls ?? [], scrolls: probe.scrolls ?? [], visualText: probe.visualText, textTruncated: probe.textTruncated === true, rowsTruncated: probe.rowsTruncated === true };
+  return { text: probe.text ?? '', rows: probe.rows ?? [], tabs: probe.tabs ?? [], tables: probe.tables ?? [], controls: probe.controls ?? [], scrolls: probe.scrolls ?? [], visualText: probe.visualText, datePanelOpen: probe.datePanelOpen, textTruncated: probe.textTruncated === true, rowsTruncated: probe.rowsTruncated === true };
 }
 
 /** 完整保留快照引用，避免单元格较多时裁掉页签；可达不等于处于视口内，点击时仍由浏览器核验。 */
@@ -578,6 +591,7 @@ export function createBrowserPort(
           { id: `${id}-text`, kind: 'page', source: 'body-text', actual: probe.text },
           { id: `${id}-rows`, kind: 'page', source: 'table-rows', actual: probe.rows },
           { id: `${id}-tables`, kind: 'page', source: 'table-structure', actual: probe.tables ?? [] },
+          { id: `${id}-date-panels`, kind: 'page', source: 'date-panels', actual: probe.datePanelOpen === true },
           { id: `${id}-tabs`, kind: 'page', source: 'tab-states', actual: probe.tabs },
           { id: `${id}-scrolls`, kind: 'page', source: 'scroll-positions', actual: probe.scrolls ?? [] },
           ...(probe.visualText ? [{ id: `${id}-visual-text`, kind: 'page' as const, source: 'visual-text', actual: probe.visualText }] : []),
@@ -606,6 +620,7 @@ export function createBrowserPort(
           if (current?.length !== 1 || current[0].role !== found.role || current[0].name !== found.name
             || current[0].ref !== found.ref || current[0].value !== found.value || current[0].checked !== found.checked
             || JSON.stringify(current[0].selection?.options) !== JSON.stringify(found.selection?.options)
+            || JSON.stringify(current[0].date) !== JSON.stringify(found.date)
             || current[0].upload?.accept !== found.upload?.accept || current[0].upload?.multiple !== found.upload?.multiple) {
             throw new Error('控件或所属记录已变化，需重新观测');
           }
@@ -634,6 +649,22 @@ export function createBrowserPort(
           }
           if (action.mode === 'deselect') throw new Error('原生单选框不能直接取消当前值');
           return agent.select(found.control?.selector ?? found.ref, options[0].value).trim();
+        }
+        case 'fill-date': {
+          const found = target(action.targetId);
+          if (!found.date || found.date.readOnly) throw new Error('日期输入不可直接填写，请通过已观测面板选择');
+          const date = normalizeDateInputValue(action.value, found.date.inputType);
+          if (!date) throw new Error('日期格式无效');
+          if ((found.date.min && date < found.date.min) || (found.date.max && date > found.date.max)) throw new Error('日期超出控件允许范围');
+          const selector = JSON.stringify(found.control?.selector ?? found.ref);
+          if (['date', 'datetime-local'].includes(found.date.inputType)) {
+            // 原生日期框的键盘输入格式受浏览器区域设置影响，直接使用标准值和原生组件事件。
+            return agent.evaluate(`(() => { const input = document.querySelector(${selector}); if (!input || input.disabled || input.readOnly) throw new Error('日期输入已不可用'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(date)}); input.dispatchEvent(new Event('input', {bubbles:true})); input.dispatchEvent(new Event('change', {bubbles:true})); input.blur(); return '原生日期输入已填写'; })()`).trim();
+          }
+          const output = agent.fill(found.control?.selector ?? found.ref, date);
+          // 仅提交当前日期输入的组件事件，不发送可能提交整张表单的真实回车。
+          agent.evaluate(`(() => { const input = document.querySelector(${selector}); if (!input || document.activeElement !== input) throw new Error('日期输入焦点已变化'); input.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', code:'Enter', bubbles:true})); input.dispatchEvent(new KeyboardEvent('keyup', {key:'Enter', code:'Enter', bubbles:true})); input.blur(); return '日期输入已确认'; })()`);
+          return output.trim();
         }
         case 'upload': {
           const targets = (action.targetIds ?? [action.targetId]).map(id => target(id));
