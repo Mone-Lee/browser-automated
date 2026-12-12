@@ -54,7 +54,7 @@ describe('起草校验', () => {
       { modulePath: ['商品'], title: '佣金无权限', steps, dataReview, role: '无权限' },
     ] } as never);
     const review = await reviewFeatureDraft(draft, '/tmp/browser-test-role-unused');
-    expect(review.files.map(file => file.path.split('/').pop())).toEqual(['商品__role-价格调整权限__cases.feature', '商品__role-无权限__cases.feature']);
+    expect(review.files.map(file => file.path.split('/').pop())).toEqual(['商品__role-价格调整权限.feature', '商品__role-无权限.feature']);
     expect(review.files[1].content).toContain('# 执行身份: 无权限');
     expect(renderDraftPreview(draft)).toContain('Feature: 商品（身份：价格调整权限）');
   });
