@@ -90,7 +90,7 @@ export function observationProgressKey(observation: Observation): string {
   return JSON.stringify([
     observation.url, observation.capture,
     observation.targets.map(({ id, ref, ...target }) => target),
-    observation.evidence.filter(item => ['body-text', 'table-rows', 'tab-states', 'scroll-positions', 'date-panels'].includes(item.source))
+    observation.evidence.filter(item => ['body-text', 'table-rows', 'tab-states', 'step-states', 'scroll-positions', 'date-panels'].includes(item.source))
       .map(item => [item.source, item.actual]),
   ]);
 }
@@ -198,7 +198,7 @@ export function describeObservation(observation: Observation, scope = '') {
       clickResponse: evidence('click-response'),
       // 不再重复传递完整表格布局；表格布局与行文本高度重复；需要完整布局的宿主规则仍直接使用原始观测。
       tableStructureOmitted: Boolean(evidence('table-structure')),
-      datePanelOpen: evidence('date-panels'), tabStates: evidence('tab-states'), navigationHistory: evidence('navigation-history'),
+      datePanelOpen: evidence('date-panels'), tabStates: evidence('tab-states'), stepStates: evidence('step-states'), navigationHistory: evidence('navigation-history'),
       // actionHistory 仅在模型输入中使用，供模型判断本步实际做过什么，避免在模型输出中重复传递完整动作记录
       // 动作目标只保留编号和名称，长定位路径不参与判定，避免挤掉当前控件状态和正文。
       actionHistory: (evidence('action-history') as ActionRecord[] | undefined)?.map(({ target, targets, ...record }) => ({

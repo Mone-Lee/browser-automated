@@ -1,5 +1,5 @@
 /**
- * 常见步骤句式的确定性解释：输入、选择、切换、勾选、图片上传、登录前提和列表记录断言。
+ * 常见步骤句式的确定性解释：输入、选择、切换、勾选、图片上传、登录前提、列表记录和步骤激活状态断言。
  * 条件文字与规则值全部取自步骤原文的引号内容，不由 Agent 临时拼装；规则覆盖不了的句式返回 undefined，
  * 由调用方直接受阻并提示改写，不用模板削弱或改写原文预期。点击与按键没有原文预期，只声明“页面已有对应响应”，
  * 具体是否发生交给 TypeSafe 基于页面证据判定。
@@ -10,6 +10,14 @@ type Interpretation = Pick<StepIntent, 'kind' | 'scope' | 'conditions'>;
 
 const QUOTED = '“[^”]+”';
 const IMAGE_URL = /https?:\/\/[^\s"“”'「」<>，、]+/gu;
+
+/** 与执行规则放在同一处，供草稿生成和审阅指引复用，区分允许的前端预期与已实现的执行句式。 */
+export const ASSERTION_GUIDANCE = `当前 Web run 支持的 Then 句式（继承 Then 的 And 使用相同规则）：
+- 列表记录存在：Then 列表的“列名”列中存在内容为“原文值”的记录。列名、取值和对象范围必须来自原文，不得为套句式补造或丢失限定。
+- 步骤条激活：Then “步骤名称”步骤处于当前激活状态。例如原文“当前处于‘直播间商品设置’步骤”规范为 Then “直播间商品设置”步骤处于当前激活状态。核验同名步骤的当前状态标记；页面出现名称不等于激活，不得改成仅包含标题的断言。
+- 表格全选：Then 当前查询结果表格中所有数据行前的复选框均为勾选状态。须完整采集唯一结果表格的数据行及复选框，不能仅凭表头状态推定全部已勾选。
+前端冒烟允许核验某种结果，不代表当前执行器已支持描述该结果的任意自然语言。其他句式不能标为可执行；只有在语义、对象范围和结果完全等价时才转换为支持的句式。无法等价表达时保留原文预期并添加具体 todo，说明“当前执行器尚不支持该断言句式，需要补充解释与取证支持”，不得删除预期、改成 When 点击或以更弱断言绕过；这是工具能力缺口，不要求用户重新证明已明确的需求。
+草稿生成后以及预览转正式文件前，逐条按最近的 Given/When/Then 展开 And 的继承语义，核对 Then/And 是否符合上述受支持句式；不支持的保留待确认，不能仅因为 Gherkin 语法合法、用户确认或无历史 TODO 就宣称可执行。已有正式文件不自动改写。句式支持只说明可以解释，实际状态仍须运行时依据页面证据核验。`;
 
 function single(kind: Interpretation['kind'], scope: string, expected: string, extra: Partial<Interpretation['conditions'][number]> = {}): Interpretation {
   return { kind, scope: { description: scope }, conditions: [{ id: 'c1', expected, evidenceKind: 'page', ...extra }] };
@@ -31,6 +39,9 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
   if (semantic === 'Then') {
     if (/^当前查询结果表格中所有数据行前的复选框均为勾选状态$/u.test(text)) {
       return single('assertion', text, `${text}；须唯一确定查询结果表格并完整采集所有数据行的复选框状态，不能仅凭表头全选状态或部分行推定全部已勾选`);
+    }
+    if (/^“[^”]+”步骤处于当前激活状态$/u.test(text)) {
+      return single('assertion', text, `${text}；须有对应步骤的当前状态标记，不能仅凭名称出现判定激活；同名步骤无法唯一对应或缺少状态证据时受阻`);
     }
     const rows = /^.*?“([^”]+)”列中存在.*?“([^”]+)”的记录$/u.exec(text);
     return rows ? single('assertion', text, text, { rule: { type: 'rows-exist', column: rows[1], text: rows[2] } }) : undefined;

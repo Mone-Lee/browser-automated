@@ -498,7 +498,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
     // 只识别生成器的标准纯入口句式；混合登录或数据前提仍交给当前 Agent 解释。
     const pureEntry = Boolean(entry && /^本次访问地址为\s*["“]https?:\/\/[^"”]+["”]\s*$/u.test(step.text));
     const ruled = pureEntry ? undefined : ruleIntent(step.semantic, step.text);
-    if (!ctx.model && !pureEntry && !ruled) return finish('BLOCKED', '无法按规则解释该步骤，请改写为支持的句式（输入、选择、切换、勾选、图片上传、点击、按 Enter，或列表记录断言）');
+    if (!ctx.model && !pureEntry && !ruled) return finish('BLOCKED', '无法按规则解释该步骤，请改写为支持的句式（输入、选择、切换、勾选、图片上传、点击、按 Enter、列表记录或步骤激活状态断言）');
     const intentKey = JSON.stringify([step.semantic, step.text, Boolean(entry)]);
     const cachedIntent = ctx.intentCache?.get(intentKey);
     progress('解释当前步骤');

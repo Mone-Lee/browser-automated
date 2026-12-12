@@ -73,6 +73,8 @@ interface ProbeResult {
   visualText?: Array<{ text: string; visible: boolean }>;
   /** 日期面板是否仍可见，区分输入临时值与已完成选择。 */
   datePanelOpen?: boolean;
+  /** 步骤条的当前状态来自组件标记；未识别到状态时不推定为未激活。 */
+  stepStates?: Array<{ name: string; current?: boolean; visible: boolean }>;
 }
 
 const TEXT_LIMIT = 20_000;
@@ -338,6 +340,17 @@ const PROBE_SCRIPT = `(() => {
     name: clean(tab.innerText || tab.getAttribute('aria-label')),
     selected: tab.getAttribute('aria-selected') === 'true',
   })).concat(controls.filter(item => item.role === 'radio' && item.visible).map(item => ({ name: item.name, selected: item.checked })));
+  // 步骤标题在未激活时也会显示，因此单独采集当前标记与组件状态，不能用正文代替激活证据。
+  const stepStates = Array.from(document.querySelectorAll('.ant-steps-item, .el-step, [aria-current="step"]')).filter(element =>
+    !element.parentElement?.closest('.ant-steps-item, .el-step, [aria-current="step"]')).map(element => {
+    const title = element.querySelector('.ant-steps-item-title, .el-step__title');
+    const current = element.getAttribute('aria-current') || element.querySelector('[aria-current]')?.getAttribute('aria-current');
+    const active = element.matches('.ant-steps-item-process') || !!element.querySelector('.el-step__head.is-process, .el-step__title.is-process');
+    const inactive = element.matches('.ant-steps-item-wait, .ant-steps-item-finish, .ant-steps-item-error')
+      || !!element.querySelector('.el-step__head.is-wait, .el-step__head.is-finish, .el-step__head.is-success, .el-step__head.is-error');
+    return { name: clean(title?.innerText || element.getAttribute('aria-label') || element.innerText),
+      current: current ? current === 'step' || current === 'true' : active ? true : inactive ? false : undefined, visible: displayed(element) };
+  });
   const scrolls = Array.from(document.querySelectorAll('*')).flatMap((element, index) =>
     element.scrollTop || element.scrollLeft ? [{ index, top: element.scrollTop, left: element.scrollLeft }] : []);
 
@@ -364,7 +377,7 @@ const PROBE_SCRIPT = `(() => {
     }
   }
   // 显式返回截断标记，调用方据此避免把受限采样误认为完整页面内容。
-  return JSON.stringify({ text, rows, tabs, tables, controls, scrolls, visualText, datePanelOpen: Array.from(document.querySelectorAll('.ant-picker-dropdown, .el-picker-panel, [role="dialog"][data-datepicker]')).some(displayed), textTruncated: fullText.length > text.length, rowsTruncated: allRows.length > rows.length });
+  return JSON.stringify({ text, rows, tabs, stepStates, tables, controls, scrolls, visualText, datePanelOpen: Array.from(document.querySelectorAll('.ant-picker-dropdown, .el-picker-panel, [role="dialog"][data-datepicker]')).some(displayed), textTruncated: fullText.length > text.length, rowsTruncated: allRows.length > rows.length });
 })()`;
 
 // 仅识别可见的加载指示器；空列表文本本身不能用于判断加载状态。
@@ -387,7 +400,7 @@ function parseProbeOutput(output: string): ProbeResult {
   let value: unknown = JSON.parse(output.trim());
   if (typeof value === 'string') value = JSON.parse(value);
   const probe = value as Partial<ProbeResult>;
-  return { text: probe.text ?? '', rows: probe.rows ?? [], tabs: probe.tabs ?? [], tables: probe.tables ?? [], controls: probe.controls ?? [], scrolls: probe.scrolls ?? [], visualText: probe.visualText, datePanelOpen: probe.datePanelOpen, textTruncated: probe.textTruncated === true, rowsTruncated: probe.rowsTruncated === true };
+  return { text: probe.text ?? '', rows: probe.rows ?? [], tabs: probe.tabs ?? [], stepStates: probe.stepStates, tables: probe.tables ?? [], controls: probe.controls ?? [], scrolls: probe.scrolls ?? [], visualText: probe.visualText, datePanelOpen: probe.datePanelOpen, textTruncated: probe.textTruncated === true, rowsTruncated: probe.rowsTruncated === true };
 }
 
 /** 完整保留快照引用，避免单元格较多时裁掉页签；可达不等于处于视口内，点击时仍由浏览器核验。 */
@@ -593,6 +606,7 @@ export function createBrowserPort(
           { id: `${id}-tables`, kind: 'page', source: 'table-structure', actual: probe.tables ?? [] },
           { id: `${id}-date-panels`, kind: 'page', source: 'date-panels', actual: probe.datePanelOpen === true },
           { id: `${id}-tabs`, kind: 'page', source: 'tab-states', actual: probe.tabs },
+          { id: `${id}-steps`, kind: 'page', source: 'step-states', actual: probe.stepStates ?? [] },
           { id: `${id}-scrolls`, kind: 'page', source: 'scroll-positions', actual: probe.scrolls ?? [] },
           ...(probe.visualText ? [{ id: `${id}-visual-text`, kind: 'page' as const, source: 'visual-text', actual: probe.visualText }] : []),
           ...(shotPath ? [{ id: `${id}-shot`, kind: 'page' as const, source: 'screenshot', actual: shotPath }] : []),

@@ -7,6 +7,7 @@ import { validAddress } from './feature-address.js';
 import type { PageVisit } from './feature-address.js';
 import { importXMind } from './xmind.js';
 import type { ModelClient } from './model.js';
+import { ASSERTION_GUIDANCE } from './step-rules.js';
 import type { XMindCase, XMindImport, XMindNode } from './types.js';
 
 /** 统一生成输入；流程入口地址仅由流程文件导入，不采信起草模型提供的地址。 */
@@ -143,7 +144,7 @@ function sourceText(node: XMindNode): string {
   return parts.join('\n').replace(/[^\S\n]/gu, '');
 }
 
-/** 核对原文时允许补充语法引号及等价的填写动词，字段、取值和业务限定仍须来自原文。 */
+/** 核对原文时允许补充语法引号、等价填写动词及当前步骤状态句式，字段、取值和业务限定仍须来自原文。 */
 function matchesSourceWording(text: string, original: string): boolean {
   const compact = text.replace(/\s+/gu, '');
   if (original.includes(compact)) return true;
@@ -155,6 +156,8 @@ function matchesSourceWording(text: string, original: string): boolean {
   // 格式转换后的取值必须结束于原文分句或节点边界，不能把“30”截成“3”。
   const contains = (value: string) => new RegExp(`${value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?=$|[，,。；;\\n])`, 'u').test(source);
   if (contains(unquote(compact))) return true;
+  const activeStep = /^“([^”]+)”步骤处于当前激活状态$/u.exec(compact);
+  if (activeStep && contains(`当前处于${unquote(activeStep[1])}步骤`)) return true;
   const input = /^(.+?)(?:输入|填写为)“([^”]+)”$/u.exec(compact);
   return Boolean(input && ['输入', '输入为', '填写为', '填写', '填'].some(verb =>
     contains(`${unquote(input[1])}${verb}${unquote(input[2])}`)));
@@ -234,6 +237,7 @@ Gherkin 生成最佳实践：一个步骤表达一个可独立核验、独立定
 原文后台条件保留在结构化来源节点及 dataReview.basis 中，可在预览中用独立注释保留“数据准备依据，不由浏览器核验”；不得以括号形式混入最终可执行步骤。未确认映射时，在对应草稿步骤添加具体 todo：引用后台条件，说明浏览器无法直接核验，询问是否仅作为数据准备依据，以及执行时使用哪个商品标识、页面区域和可见状态核验；相关缺口写入 dataReview.missing。原文没有页面结果时，不凭业务常识补造。确认前不能把建议的页面步骤视为已确认或可执行。
 用户已明确提供符合条件的商品标识时，将其记录为用户确认的数据准备依据，不重复索取后台证明；页面核验范围尚未确认时，只询问该范围。确认后，Given 仅描述已确认的对象和页面可观察的业务状态，后台条件留在来源或独立注释中；这不表示已验证数据库。忠实保留原文的要求不意味着必须把后台说明写入可执行步骤，未经确认不得静默删减或替换核验范围。
 前端冒烟测试边界：Then 及继承 Then 的 And 只验证用户在页面上可观察的文本、控件状态、列表内容或展示数值。不得生成 HTTP 状态码、响应体字段值、接口调用成功、数据库记录或后台日志等断言，也不得增加接口或数据库取证步骤。原文只有后台预期时，保留其来源与业务意图，用 todo 请求对应的页面结果，不能擅自将“接口成功”替换成某个成功提示，也不能静默删除该预期。
+${ASSERTION_GUIDANCE}
 确定性断言规则：
 - 单一职责：每个 Then 只验证一个独立结果，其他结果用继承 Then 的 And 拆开；同一对象的定位限定（页面、业务库、SKU、列名）保留在该断言中，不机械按逗号拆句。
 - 结果导向：Then 只描述可观测状态，不执行点击、输入、选择、提交、打开或跳转等操作。必要且原文已要求的操作放到 When/And；Then 后再次操作须重新使用 When。“保存”按钮等控件名称和“输入框不可编辑”等状态描述不属于操作指令。
@@ -248,6 +252,7 @@ Gherkin 生成最佳实践：一个步骤表达一个可独立核验、独立定
 输入生效方式不属于 Gherkin 生成阶段的确认范围：不推测或追问失焦、回车、等待等输入生效细节，不将其写入 todo 或 dataReview.missing，也不留下“按确认后的事件使输入生效”等占位表述。原文明示的操作可以保留；业务上的提交、确认和保存仍按原文处理。
 按业务影响区分导航与写入：“打开设置抽屉”“进入修改页面”“查看日志”不因包含设置或修改字样就变成写操作；实际改值、取消勾选与保存应分别保留原文语义。若原文只要求打开页面，不得为通过执行门禁补写修改或保存授权；此类门禁误判和执行器漏填动作依据属于执行器问题，不能保证仅靠生成引导消除所有运行时受阻。
 原文不足以形成断言时，在相关步骤的 todo 中具体说明缺什么以及需确认什么，例如“请确认业务库、成功添加的 SKU 集合及核验页面”，不能只写“证据不足”。原文已清晰但执行时未采集到输入框值、目标被遮挡或数据截断属于执行取证问题，不应靠放宽预期或替换入口消除；不得根据被测页面当前内容反推预期。上述检查仅补充待确认问题，不编造来源、记录编号、数值或本工具尚不支持的接口取证步骤。
+以下少样本只示范预期的语义与拆分，不是执行能力清单。示例中的句式若不在前述支持范围，仍须保留原预期并添加工具能力 todo，不能直接输出成无待确认的可执行步骤。
 少样本示例（由现有佣金测试报告中的模糊表达改编；示例中的名称、值、文案和截图确认均是假设输入，不是实际业务事实，不得复制为真实用例数据）：
 1. 多结果拆分。输入：需求及已确认截图明确佣金查看弹窗标题为“业务库商品佣金查看”，商品编码为 260sup06594。
 坏例：Then 页面正确，正常显示商品和佣金信息
