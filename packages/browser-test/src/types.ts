@@ -126,6 +126,8 @@ export interface ObservationCapture {
 export interface TableView {
   index: number;
   headers: string[];
+  /** 当前页面实际采集到的数据行总数；与保留行数比较以识别裁剪，不代表全部分页。 */
+  rowCount?: number;
   rows: Array<{ index: number; cells: Array<{ text: string; visible: boolean; controls: Array<{ role: string; name: string; visible: boolean }> }> }>;
 }
 

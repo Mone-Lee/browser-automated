@@ -128,7 +128,7 @@ const PROBE_SCRIPT = `(() => {
       if (!cells.some(cell => clean(cell.innerText))) return [];
       return [{ index: rowIndex, cells: cells.map(cell => ({ text: clean(cell.innerText), visible: visible(cell), controls: Array.from(cell.querySelectorAll('button, a, [role="button"], [role="link"]')).map(control => ({ role: control.getAttribute('role') || (control.tagName === 'A' ? 'link' : 'button'), name: clean(control.getAttribute('aria-label') || control.innerText), visible: visible(control) })) })) }];
     });
-    return data.length ? [{ index, headers: headers.map(cell => clean(cell.innerText)), rows: data.slice(0, 20) }] : [];
+    return data.length ? [{ index, headers: headers.map(cell => clean(cell.innerText)), rowCount: data.length, rows: data.slice(0, 20) }] : [];
   });
 
   // 只读生成唯一结构路径；执行前重新采集并核对，避免复用已变化页面的路径。
@@ -210,10 +210,14 @@ const PROBE_SCRIPT = `(() => {
     const labels = Array.from(element.labels || []);
     const uploadArea = type === 'file' ? element.closest('.ant-upload, .el-upload, [data-upload], [role="button"]') || labels.find(displayed) || element.parentElement : null;
     let uploadScope = uploadArea && (uploadArea.closest('.ant-upload-wrapper, .ant-upload-picture-card-wrapper') || uploadArea.parentElement);
-    const clickElement = type === 'file' ? uploadArea : ['radio', 'checkbox'].includes(role) && !displayed(element) ? labels.find(displayed) : element;
+    // 组件库常将原生选择框设为透明，用外层标签或选择框包装层承接点击；离屏标签仍保留供滚动取证。
+    const clickElement = type === 'file' ? uploadArea : ['radio', 'checkbox'].includes(role) && !laidOut(element)
+      ? labels.find(laidOut) || element.closest('.ant-checkbox, .ant-radio, .el-checkbox, .el-radio') : element;
     const row = element.closest('tr, [role="row"]');
-    const cell = element.closest('td, [role="cell"], [role="gridcell"]');
+    const cell = element.closest('th, td, [role="columnheader"], [role="cell"], [role="gridcell"]');
     const table = row && row.closest('table, [role="table"], [role="grid"]');
+    // 固定表头表格的表体中可能存在隐藏的副本表头，不作为第二个可操作入口。
+    if (cell?.matches('th, [role="columnheader"]') && !laidOut(cell)) return [];
     const cells = row ? Array.from(row.children).filter(item => item.matches('th, td, [role="cell"], [role="gridcell"]')) : [];
     // 固定表头可能与表体分属两个 table；仅采用最近共同容器中列数一致且名称无冲突的表头。
     let headers = [];

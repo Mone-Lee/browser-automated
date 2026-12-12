@@ -29,6 +29,9 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     return /^已登录\S{0,20}$/u.test(text) ? single('login', text, text) : undefined;
   }
   if (semantic === 'Then') {
+    if (/^当前查询结果表格中所有数据行前的复选框均为勾选状态$/u.test(text)) {
+      return single('assertion', text, `${text}；须唯一确定查询结果表格并完整采集所有数据行的复选框状态，不能仅凭表头全选状态或部分行推定全部已勾选`);
+    }
     const rows = /^.*?“([^”]+)”列中存在.*?“([^”]+)”的记录$/u.exec(text);
     return rows ? single('assertion', text, text, { rule: { type: 'rows-exist', column: rows[1], text: rows[2] } }) : undefined;
   }
@@ -41,6 +44,9 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     const clause = text.split(/，\s*图片\s*URL/iu)[0];
     if (!urls.length || !clause || clause === text) return undefined;
     return single('interaction', clause, `${clause}后，对应区域出现${urls.length}张新增图片预览，上传完成且无错误`, { completion: 'upload' });
+  }
+  if (/^在查询结果表格中，勾选表格首行的全选复选框$/u.test(text)) {
+    return single('interaction', text, '查询结果表格的表头全选复选框已勾选');
   }
   const fill = new RegExp(`(?:输入|填写为)(${QUOTED})$`, 'u').exec(text);
   if (fill) {

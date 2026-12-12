@@ -707,6 +707,10 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         ? { observationId: latest.id, reason: '直接核验断言条件', kind: 'check', conditionIds: intent.conditions.map(condition => condition.id) }
         : undefined;
       const controlDecision = !lastFeedback ? planControlAction(intent, latest, actions, pendingInput) : undefined;
+      if (controlDecision?.kind === 'blocked') ctx.trace(`control blocked ${JSON.stringify({
+        reason: controlDecision.reasonCode, capture: latest.capture,
+        checkboxes: latest.targets.filter(target => target.role === 'checkbox').map(({ id, name, checked, disabled, visible, tableRow }) => ({ id, name, checked, disabled, visible, tableRow })),
+      })}`);
       let fastDecision: ActionDecision | undefined;
       // 有 Agent 兜底时沿用“反馈后交给 Agent”；仅 TypeSafe 时反馈也交给 TypeSafe，重新选择动作。
       if (!loginDecision && !revealDecision && !checkDecision && !tabDecision && !controlDecision && (!lastFeedback || !ctx.model) && ctx.judge?.decide) {

@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ActionRecord, Observation } from './types.js';
+import type { ActionRecord, Observation, TableView } from './types.js';
 
 /** 调用方注入现有 AI 能力；执行器只依赖结构化问答，不负责选择模型或读取生成模型密钥。 */
 export interface ModelClient {
@@ -107,6 +107,25 @@ export function describeObservation(observation: Observation, scope = '') {
   const evidence = (source: string) => observation.evidence.find(item => item.source === source)?.actual;
   const text = String(evidence('body-text') ?? '');
   const rows = (evidence('table-rows') as unknown[] | undefined) ?? [];
+  const selectionScope = /复选框|勾选/u.test(scope);
+  // 只投影原文明确指名的列；列名不明确时保留原有观测，不能凭关键词猜测业务列。
+  const tables = (evidence('table-structure') as TableView[] | undefined) ?? [];
+  const tableProjection = tables.flatMap(table => {
+    const requested = table.headers.flatMap((header, index) => header.trim() && scope.includes(header.trim()) ? [index] : []);
+    if (!selectionScope && !requested.length) return [];
+    const columns = [...new Set([...table.headers.flatMap((header, index) => /编码|编号|\bID\b/iu.test(header) ? [index] : []), ...requested])];
+    return [{
+      table: table.index, scope: '当前页面已渲染的数据行',
+      columns: columns.map(index => ({ index, name: table.headers[index] })),
+      totalRows: table.rowCount,
+      complete: table.rowCount !== undefined && table.rowCount === table.rows.length && !observation.capture.probeFailed,
+      rows: table.rows.map(row => ({ row: row.index, cells: columns.map(index => row.cells[index]?.text) })),
+    }];
+  });
+  // 已投影的表格只传行号与所选列，操作目标仍保留本次观测编号，实际定位继续使用原始观测。
+  const projectedTables = new Set(tableProjection.map(table => table.table));
+  const contextOf = (item: Observation['targets'][number]) => item.tableRow && (selectionScope || projectedTables.has(item.tableRow.table))
+    ? `表格${item.tableRow.table}行${item.tableRow.row}` : item.context;
   const candidates = observation.targets.filter(item => item.name.trim() && !['generic', 'row', 'cell', 'columnheader', 'LabelText', 'Iframe', 'image'].includes(item.role ?? ''));
   const terms = [...scope.matchAll(/[「“"]([^」”"]+)[」”"]|[a-z\d_-]{3,}/giu)].map(match => match[1] ?? match[0]);
   const phrases = [...scope.matchAll(/[\p{Script=Han}]{2,}/gu)].flatMap(match => [...match[0]].slice(1).map((char, index) => match[0][index] + char));
@@ -153,15 +172,27 @@ export function describeObservation(observation: Observation, scope = '') {
   let pageText = joinLines(keptLines);
   const tableRows = rows.slice(0, 12);
   const capture = { ...observation.capture, textTruncated: observation.capture.textTruncated || keptLines.length < lines.length, rowsTruncated: observation.capture.rowsTruncated || rows.length > tableRows.length };
+  const tableSelection = selectionScope ? {
+    capture: { ...observation.capture },
+    tables: tables.map(table => ({
+      table: table.index, totalRows: table.rowCount, dataRows: table.rows.map(row => row.index),
+      complete: table.rowCount !== undefined && table.rowCount === table.rows.length && !observation.capture.probeFailed,
+    })),
+    boxes: observation.targets.filter(item => item.role === 'checkbox' && item.tableRow).map(item => ({
+      ...item.tableRow, checked: item.checked, disabled: item.disabled,
+    })),
+  } : undefined;
   const describe = () => {
-    const contexts = [...new Set(targets.flatMap(item => item.context ? [item.context] : []))];
+    const contexts = [...new Set(targets.flatMap(item => contextOf(item) ? [contextOf(item)!] : []))];
     return {
       observationId: observation.id, url: observation.url, capture,
       // 分组和区域共用同一编号表，因此上传分组与所属字段相同时仍能关联；上传元数据通过副本压缩。
       // 不向模型传递执行用的真实选择器，也不修改原始控件；值、状态、候选编号及其他判定信息继续保留。
-      targets: targets.map(({ id, role, name, control, value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, selection, selected, optionPanel, cascade, tableRow, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, selection, selected, optionPanel, cascade: cascade ? { ...cascade, panel: pathId(cascade.panel) } : undefined, tableRow, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(context) + 1}` : undefined, href, visible })),
+      targets: targets.map(({ id, role, name, control, value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, selection, selected, optionPanel, cascade, tableRow, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, selection, selected, optionPanel, cascade: cascade ? { ...cascade, panel: pathId(cascade.panel) } : undefined, tableRow, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(tableRow && (selectionScope || projectedTables.has(tableRow.table)) ? `表格${tableRow.table}行${tableRow.row}` : context) + 1}` : undefined, href, visible })),
       rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
-      pageText, tableRows,
+      pageText, tableRows: tableProjection.length ? [] : tableRows, tableProjection,
+      // 勾选断言需要完整行状态；单独保留紧凑副本，避免长商品行文本挤掉表头或后续行的实际勾选值。
+      tableSelection,
       // 新增项来自宿主对动作前后控件的差集；采集不完整时不能用于证明新增。
       actionChanges: evidence('action-changes'),
       clickResponse: evidence('click-response'),
@@ -190,6 +221,15 @@ export function describeObservation(observation: Observation, scope = '') {
       capture.textTruncated = true;
     }
     else if (targets.length) { targets.pop(); capture.targetsTruncated = true; }
+    else if (tableProjection.some(table => table.rows.length)) {
+      const table = tableProjection.filter(table => table.rows.length).at(-1)!;
+      table.rows.pop();
+      table.complete = false;
+    }
+    else if (tableSelection?.boxes.length) {
+      tableSelection.boxes.pop();
+      tableSelection.capture.targetsTruncated = true;
+    }
     else break;
     result = describe();
   }
