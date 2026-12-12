@@ -116,11 +116,11 @@ node "<Skill目录>/scripts/browser-test.mjs" --help
 
 使用 `feature gen --workflow "<流程 JSON>" --draft "<草案名>"`。CLI 校验 browser-opt 的持久化结构（id、name、target.url、steps、createdAt、updatedAt），id 须与文件名一致；一个流程作为一个完整场景，`title` 为原始 `name`、`modulePath` 为 `[]`，来源为流程文件绝对路径。`target.url` 作为明确入口地址直接沿用，无需重复询问；不得把入口自动当作后续导航目标，也不猜测应用、页面或环境。
 
-先加载 `browser-test-draft` 并运行当次 `feature rules`。使用 `--steps` 时读取完整 workflow 按上述标题与模块起草；不带 `--steps` 时由文件通道请求当前 Agent。`steps` 混合前提、操作、验证和人工操作说明，须按原序拆分 Given/When/Then/And，保留操作与验证的对应关系；不能把每行一律变为 When，也不把“验证页面包含…”当作新的点击操作。纯浏览器窗口运行设置不生成业务步骤；登录手工操作按登录前提保留，其他手工操作不能静默丢弃。具体输入值、对象和验证点须保留，缺少操作、明确预期或数据依据时给出具体 todo 和 dataReview.missing，不补造结果。沿用地址、TODO、完整差异审阅及确认后落盘流程；`--direct` 沿用整文件编辑规则。流程文件保持原样，最终文件名追加来源后缀。
+先加载 `browser-test-draft` 并运行当次 `feature rules`。使用 `--steps` 时读取完整 workflow 按上述标题与模块起草；不带 `--steps` 时由文件通道请求当前 Agent。`steps` 混合前提、操作、验证和人工操作说明，须按原序拆分 Given/When/Then/And，保留操作与验证的对应关系；不能把每行一律变为 When，也不把“验证页面包含…”当作新的点击操作。纯浏览器窗口运行设置不生成业务步骤；登录手工操作按登录前提保留，其他手工操作不能静默丢弃。具体输入值、对象和验证点须保留，缺少操作、明确预期或数据依据时给出具体 todo 和 dataReview.missing，不补造结果。沿用地址、TODO、完整差异审阅及确认后落盘流程；`--direct` 沿用整文件编辑规则。流程文件保持原样，最终文件优先使用与来源一致的业务场景名，不再拼接重复的模块名和来源名。
 
 ### 图片用例生成
 
-用户要求由思维导图用例截图生成 Gherkin 时，先按“图片用例解释”还原用例，再写成与 `xmind list --json` 同构的 JSON（`file` 为图片文件名或“对话图片”，`cases` 含 `title`、`structure`、`modulePath`、`node`、`preconditions`、`steps`、`expectedResults`，节点为 `{title, path, children, raw}`），保存到系统临时目录，再用 `--cases` 走上述同一流程，并在调用完成后删除。图片还原来源的最终 feature 文件名会追加 `file` 来源后缀，因此即使模块路径相同也不会与 XMind 产物冲突。图中无法确定的内容在节点文字中保留“需确认”，会成为待确认项；不得猜测补写。不得绕过 `--cases` 手写草案或 feature。
+用户要求由思维导图用例截图生成 Gherkin 时，先按“图片用例解释”还原用例，再写成与 `xmind list --json` 同构的 JSON（`file` 为图片文件名或“对话图片”，`cases` 含 `title`、`structure`、`modulePath`、`node`、`preconditions`、`steps`、`expectedResults`，节点为 `{title, path, children, raw}`），保存到系统临时目录，再用 `--cases` 走上述同一流程，并在调用完成后删除。最终 feature 文件名使用去重后的模块路径，不追加图片来源后缀；来源保留在正文中，同名文件沿用默认拒绝覆盖及显式合并/覆盖策略。图中无法确定的内容在节点文字中保留“需确认”，会成为待确认项；不得猜测补写。不得绕过 `--cases` 手写草案或 feature。
 
 ## 需求与数据资料生成
 

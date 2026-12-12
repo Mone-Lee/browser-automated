@@ -508,13 +508,19 @@ function filenamePart(value: string): string {
   return value.replace(/[^\p{L}\p{N}_-]/gu, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'cases';
 }
 
-/** 需求、图片及数据整理的 cases 来源追加来源后缀，避免与同模块的 XMind 产物互相覆盖。 */
+/** 优先使用与来源一致的业务场景名，否则使用去重后的模块路径；来源留在正文，超长名称保留摘要以区分。 */
 function featureFilename(draft: FeatureDraft, scenarios: DraftScenario[], role?: string): string {
-  const moduleName = (scenarios[0].modulePath.map(filenamePart).join('__') || 'cases') + (role ? `__role-${filenamePart(role)}` : '');
-  const sourceType = draft.sourceType ?? (/\.xmind$/iu.test(draft.source) ? 'xmind' : 'cases');
-  if (sourceType === 'xmind') return moduleName;
-  const sourceName = basename(draft.source, extname(draft.source));
-  return `${moduleName}__${filenamePart(sourceName)}`;
+  const scenario = scenarios[0];
+  const sourceName = filenamePart(basename(draft.source, extname(draft.source)));
+  const parts = scenario.modulePath.map(filenamePart).reduce<string[]>((names, name) => {
+    if (names.some(previous => previous.includes(name))) return names;
+    return [...names.filter(previous => !name.includes(previous)), name];
+  }, []);
+  const businessName = scenarios.length === 1 && filenamePart(scenario.title) === sourceName
+    ? sourceName : parts.join('__') || filenamePart(scenario.title);
+  const name = businessName + (role ? `__role-${filenamePart(role)}` : '');
+  const characters = Array.from(name);
+  return characters.length <= 64 ? name : `${characters.slice(0, 52).join('')}__${createHash('sha256').update(name).digest('hex').slice(0, 10)}`;
 }
 
 /** 从生成内容中提取场景块，合并时保留已有同名场景及其人工修改。 */
@@ -541,6 +547,7 @@ export async function reviewFeatureDraft(draft: FeatureDraft, output: string, st
     const name = featureFilename(draft, scenarios, role);
     const generated = featureText(draft.source, module, scenarios, undefined, role);
     const path = join(resolve(output), `${name}.feature`);
+    if (files.some(file => file.path === path)) throw new Error(`草案生成目标重名：${path}`);
     let previous: string | null = null;
     try { previous = await readFile(path, 'utf8'); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -649,7 +656,7 @@ export async function reviewPreview(content: string, output: string, strategy: E
       const nonWeb = /^\s*# 执行平台: (miniprogram|unsupported)$/mu.test(scenarioText);
       if (!nonWeb && (!addresses.length || addresses.some(url => !validAddress(url)))) throw new Error(`场景缺少有效访问地址：${scenario.title}`);
     }
-    const draft = { source, scenarios: [{ title: parsed.title, modulePath: module, steps: [] }] };
+    const draft = { source, scenarios: parsed.scenarios.map(scenario => ({ title: scenario.title, modulePath: module, steps: [] })) };
     const path = join(resolve(output), featureFilename(draft, draft.scenarios, role) + '.feature');
     if (files.some(file => file.path === path)) throw new Error(`预览生成目标重名：${path}`);
     let previous: string | null = null;
