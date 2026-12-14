@@ -95,6 +95,7 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     return rows ? single('assertion', text, text, { rule: { type: 'rows-exist', column: rows[1], text: rows[2] } }) : undefined;
   }
   if (/^(?:(?:在|表格第).{1,80}?)?点击/u.test(text) || /^按\s*(?:Enter|回车)/iu.test(text)) {
+    if (/点击“(?:下一步|继续下一步|进入下一步|next)”/iu.test(text)) return single('interaction', text, '已进入下一步，地址、当前步骤或对应页面内容已切换');
     return single('interaction', text, `${text}后，页面或区域已有对应响应（面板、选项状态或页面内容发生变化）`);
   }
 

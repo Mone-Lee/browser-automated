@@ -60,6 +60,8 @@ export interface BrowserPortOptions {
 
 interface ProbeResult {
   text: string;
+  /** 可见弹窗正文独立采集，避免被背景长列表挤出判定输入。 */
+  dialogs?: Array<{ text: string; truncated: boolean }>;
   rows: Array<{ header: boolean; cells: string[] }>;
   tabs: Array<{ name: string; selected: boolean }>;
   textTruncated: boolean;
@@ -282,6 +284,9 @@ const PROBE_SCRIPT = `(() => {
       || (picker.contains(document.activeElement) && Array.from(document.querySelectorAll('.ant-picker-dropdown')).filter(displayed).length === 1
         && Array.from(document.querySelectorAll('.ant-picker-dropdown .ant-picker-time-panel')).some(displayed)));
     const disabled = element.disabled === true || element.getAttribute('aria-disabled') === 'true' || element.matches('.ant-picker-cell-disabled, .ant-select-item-option-disabled, .is-disabled');
+    // 已关闭浮层可能保留加载样式，隐藏控件不能表示当前页面仍在处理。
+    const busy = displayed(element) && (element.matches('[aria-busy="true"], .ant-btn-loading, .el-button.is-loading')
+      || !!element.querySelector('.ant-btn-loading-icon, .anticon-loading, .el-icon.is-loading'));
     const column = cell && headers.length === cells.length ? clean(headers[cells.indexOf(cell)]?.innerText) : '';
     const context = row ? clean(row.innerText) : '';
     const uploadLabel = uploadArea && clean(uploadArea.innerText || uploadArea.getAttribute('aria-label'));
@@ -299,7 +304,7 @@ const PROBE_SCRIPT = `(() => {
         : node.getAttribute('aria-label') || Array.from(node.childNodes).map(accessibleText).join(' ');
     const snapshotName = role === 'button' && !element.hasAttribute('aria-labelledby') ? clean(accessibleText(element)) : undefined;
     const virtualOptions = role === 'option' && element.closest('.rc-virtual-list-holder');
-    return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, snapshotName, visible: actionable(clickElement), disabled, focused: document.activeElement === element, readOnly: element.readOnly === true, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
+    return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, snapshotName, visible: actionable(clickElement), disabled, busy, focused: document.activeElement === element, readOnly: element.readOnly === true, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
       ...(scrollable ? { scroll: { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight }, optionPanel: element.closest('[role="listbox"]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.querySelector('[role="listbox"][id]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.id || undefined } : {}),
       ...(element.matches('input, textarea') ? { enterSubmitsForm: !!element.form && !select && !picker && type !== 'search' && !element.closest('[role="search"]') } : {}),
       ...(dateInput ? { date: { group: selectorOf(picker || element), position: picker ? Array.from(picker.querySelectorAll('input')).indexOf(element) : 0, inputType: !['date', 'datetime-local'].includes(type) && pickerTime ? 'datetime' : type, readOnly: element.readOnly, min: element.min || '', max: element.max || '' } } : {}),
@@ -350,7 +355,7 @@ const PROBE_SCRIPT = `(() => {
   for (const dialog of dialogs) {
     if (dialogs.some(other => other !== dialog && dialog.contains(other))) continue;
     const labelled = dialog.getAttribute('aria-labelledby')?.split(/\\s+/).map(id => document.getElementById(id)?.innerText || '').join(' ');
-    const name = clean(dialog.getAttribute('aria-label') || labelled || dialog.querySelector('.ant-modal-title, .el-dialog__title, h1, h2, h3')?.innerText);
+    const name = clean(dialog.getAttribute('aria-label') || labelled || dialog.querySelector('.ant-modal-title, .ant-modal-confirm-title, .el-dialog__title, h1, h2, h3')?.innerText);
     if (name) controls.push({ ref: selectorOf(dialog), role: 'dialog', name, visible: true });
   }
 
@@ -420,13 +425,17 @@ const PROBE_SCRIPT = `(() => {
     }
   }
   // 显式返回截断标记，调用方据此避免把受限采样误认为完整页面内容。
-  return JSON.stringify({ text, rows, tabs, stepStates, tables, controls, scrolls, visualText, datePanelOpen: Array.from(document.querySelectorAll('.ant-picker-dropdown, .el-picker-panel, [role="dialog"][data-datepicker]')).some(displayed), textTruncated: fullText.length > text.length, rowsTruncated: partialTable || allRows.length > rows.length });
+  const dialogText = dialogs.filter(dialog => !dialogs.some(other => other !== dialog && dialog.contains(other))).map(dialog => {
+    const content = clean(dialog.innerText);
+    return { text: content.slice(0, 600), truncated: content.length > 600 };
+  });
+  return JSON.stringify({ text, dialogs: dialogText, rows, tabs, stepStates, tables, controls, scrolls, visualText, datePanelOpen: Array.from(document.querySelectorAll('.ant-picker-dropdown, .el-picker-panel, [role="dialog"][data-datepicker]')).some(displayed), textTruncated: fullText.length > text.length, rowsTruncated: partialTable || allRows.length > rows.length });
 })()`;
 
 // 仅识别可见的加载指示器；空列表文本本身不能用于判断加载状态。
 const LOADING_SCRIPT = `(() => {
   if (document.readyState === 'loading') return true;
-  return Array.from(document.querySelectorAll('[aria-busy="true"], [role="progressbar"], .ant-spin-spinning, .el-loading-mask, .el-loading-spinner')).some(element => {
+  return Array.from(document.querySelectorAll('[aria-busy="true"], [role="progressbar"], .ant-spin-spinning, .el-loading-mask, .el-loading-spinner, .ant-btn-loading, .el-button.is-loading')).some(element => {
     if (!element.getClientRects().length) return false;
     for (let parent = element; parent; parent = parent.parentElement) {
       const style = getComputedStyle(parent);
@@ -443,7 +452,7 @@ function parseProbeOutput(output: string): ProbeResult {
   let value: unknown = JSON.parse(output.trim());
   if (typeof value === 'string') value = JSON.parse(value);
   const probe = value as Partial<ProbeResult>;
-  return { text: probe.text ?? '', rows: probe.rows ?? [], tabs: probe.tabs ?? [], stepStates: probe.stepStates, tables: probe.tables ?? [], controls: probe.controls ?? [], scrolls: probe.scrolls ?? [], visualText: probe.visualText, datePanelOpen: probe.datePanelOpen, textTruncated: probe.textTruncated === true, rowsTruncated: probe.rowsTruncated === true };
+  return { text: probe.text ?? '', dialogs: probe.dialogs ?? [], rows: probe.rows ?? [], tabs: probe.tabs ?? [], stepStates: probe.stepStates, tables: probe.tables ?? [], controls: probe.controls ?? [], scrolls: probe.scrolls ?? [], visualText: probe.visualText, datePanelOpen: probe.datePanelOpen, textTruncated: probe.textTruncated === true, rowsTruncated: probe.rowsTruncated === true };
 }
 
 /** 完整保留快照引用，避免单元格较多时裁掉页签；可达不等于处于视口内，点击时仍由浏览器核验。 */
@@ -645,6 +654,7 @@ export function createBrowserPort(
           { id: `${id}-targets`, kind: 'page', source: 'snapshot-targets', actual: targets.map(({ control, id: targetId, ...state }) => ({ ...state, id: targetId, field: control?.field })) },
           { id: `${id}-url`, kind: 'page', source: 'url', actual: url },
           { id: `${id}-text`, kind: 'page', source: 'body-text', actual: probe.text },
+          { id: `${id}-dialogs`, kind: 'page', source: 'dialog-text', actual: probe.dialogs ?? [] },
           { id: `${id}-rows`, kind: 'page', source: 'table-rows', actual: probe.rows },
           { id: `${id}-tables`, kind: 'page', source: 'table-structure', actual: probe.tables ?? [] },
           { id: `${id}-date-panels`, kind: 'page', source: 'date-panels', actual: probe.datePanelOpen === true },

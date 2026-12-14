@@ -83,6 +83,8 @@ const EMPTY_OBSERVATION: Observation = { id: 'o0', capturedAt: '', url: '', targ
 const SETTLE_MS = 500;
 const MAX_WAIT_MS = 5000;
 const MAX_CONSECUTIVE_REJECTIONS = 3;
+// 点击后首次证据不足时补采两次，等待计入原有动作与步骤预算，不重新发送点击。
+const MAX_CLICK_EVIDENCE_WAITS = 2;
 
 const INTERPRET_PROMPT = `你把一条 Gherkin 步骤解释为测试意图，只细化原文，不能引入原文没有的预期，不能用页面实际内容反推预期。
 只输出 JSON：{"kind":"login|precondition|interaction|assertion","scope":{"description":"操作或检查的范围"},"conditions":[{"id":"c1","expected":"原文拆出的一个可检查条件","evidenceKind":"page|data|visual","rule":可选}]}。
@@ -437,7 +439,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         .map(target => [target.control?.selector ?? target.ref, {
           role: target.role, name: target.control?.label ?? target.name, field: target.control?.field,
           value: target.value, selected: target.selected, checked: target.checked,
-          expanded: target.selection?.expanded, visible: target.visible,
+          expanded: target.selection?.expanded, visible: target.visible, disabled: target.disabled, busy: target.busy,
         }]));
       const before = states(clickBaseline);
       const after = states(observation);
@@ -446,18 +448,39 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         const current = after.get(key);
         return JSON.stringify(prior) === JSON.stringify(current) ? [] : [{ before: prior, after: current }];
       });
-      // 优先保留同一控件的实际值变化及可见变化；隐藏控件的新增、消失不能当作值变化挤掉页面响应。
+      // 优先保留点击目标自身的变化、实际值和新展示的控件，避免移出视口的表格行挤掉展开区域。
       // 缺失或截断不能证明控件消失，最终结论仍由判定器结合完整性标记核验。
+      const clicked = [...actions].reverse().find(item => item.decision.kind === 'act' && item.decision.action.type === 'click' && !item.outcome.startsWith('error:'))?.target;
+      const clickedName = clickBaseline.targets.find(target => target.id === clicked?.id)?.control?.label ?? clicked?.name;
       const changePriority = (change: typeof changes[number]) =>
-        change.before && change.after && change.before.value !== change.after.value ? 4
-          : change.before && change.after && change.before.visible !== change.after.visible ? 3
-            : change.after?.visible ? 2 : change.before?.visible ? 1 : 0;
+        clickedName && (change.before?.name === clickedName || change.after?.name === clickedName) ? 6
+          : change.before && change.after && (change.before.value !== change.after.value
+            || change.before.selected !== change.after.selected || change.before.checked !== change.after.checked || change.before.expanded !== change.after.expanded) ? 5
+            : change.after?.visible && !change.before?.visible ? 4
+              : change.after?.visible ? 3 : change.before?.visible ? 1 : 0;
       changes.sort((a, b) => changePriority(b) - changePriority(a));
+      // 列表刷新通常不改变筛选控件；独立保留行内容与状态栏的前后差异，避免被复选框变化挤掉。
+      // 摘录仅证明已采集内容的变化，不代表完整列表，也不能用于推断业务处理成功。
+      const baseline = clickBaseline;
+      const contentChanges = ['table-rows', 'tab-states', 'step-states'].flatMap(source => {
+        const prior = baseline.evidence.find(item => item.source === source)?.actual;
+        const current = observation.evidence.find(item => item.source === source)?.actual;
+        if (!Array.isArray(prior) || !Array.isArray(current)) return [];
+        const differences = Array.from({ length: Math.max(prior.length, current.length) }, (_, index) => {
+          const before = JSON.stringify(prior[index]);
+          const after = JSON.stringify(current[index]);
+          return before === after ? [] : [{ index, before: before?.slice(0, 240), after: after?.slice(0, 240),
+            truncated: (before?.length ?? 0) > 240 || (after?.length ?? 0) > 240 }];
+        }).flat();
+        return differences.length ? [{ source, beforeCount: prior.length, afterCount: current.length,
+          beforeCapture: baseline.capture, afterCapture: observation.capture,
+          differences: differences.slice(0, 3), truncated: differences.length > 3 }] : [];
+      });
       observation.evidence.push({ id: `${observation.id}-click-response`, kind: 'page', source: 'click-response', actual: {
         beforeObservationId: clickBaseline.id, beforeUrl: clickBaseline.url, afterUrl: observation.url,
         samePage: clickBaseline.url === observation.url,
         incomplete: clickBaseline.capture.probeFailed || clickBaseline.capture.targetsTruncated || observation.capture.probeFailed || observation.capture.targetsTruncated,
-        changes: changes.slice(0, 8), truncated: changes.length > 8,
+        changes: changes.slice(0, 8), truncated: changes.length > 8, contentChanges,
       } });
     }
   };
@@ -693,6 +716,8 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
     let noProgress = 0;
     let lastChecked: string | undefined;
     let lastFeedback: unknown;
+    let clickEvidenceWaits = 0;
+    let checkClickResponse = false;
     const revealedLabels = new Set<string>();
     for (let round = 0; round < ctx.limits.maxRounds; round += 1) {
       if (remaining() <= 0) return finish('BLOCKED', timeoutReason());
@@ -749,9 +774,10 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         ? { observationId: latest.id, reason: `将“${clippedLabel}”滚入视野后重新取证`, kind: 'act', action: { type: 'scroll', targetId: revealTarget.id } }
         : undefined;
       // 首次检查无需请求模型选择 check；证据不足后把具体原因交回决策，不强制等待。
-      const checkDecision: ActionDecision | undefined = !lastChecked && intent.kind === 'assertion'
+      const checkDecision: ActionDecision | undefined = (!lastChecked && intent.kind === 'assertion') || checkClickResponse
         ? { observationId: latest.id, reason: '直接核验断言条件', kind: 'check', conditionIds: intent.conditions.map(condition => condition.id) }
         : undefined;
+      checkClickResponse = false;
       // 选择核验受阻后，新观测仍可补全异步选项；同一份已检查的证据不重复规划。
       const controlDecision: ActionDecision | undefined = !lastFeedback || (lastChecked !== latest.id && /选择/u.test(step.text))
         ? planControlAction(intent, latest, actions, pendingInput) : undefined;
@@ -850,7 +876,10 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
           latest.evidence.push({ id: `${latest.id}-navigation`, kind: 'page', source: 'navigation-history', actual: [...ctx.navigationHistory] });
         }
         actions.push({ decision: redact(decision), afterObservationId: latest.id, outcome, target, targets: uploadTargets });
-        if (decision.action.type === 'click' && !outcome.startsWith('error:')) clickBaseline = previous;
+        if (decision.action.type === 'click' && !outcome.startsWith('error:')) {
+          clickBaseline = previous;
+          clickEvidenceWaits = 0;
+        }
         attachActions(latest);
         ctx.trace(`act ${JSON.stringify(redact(decision))}${target ? ` target=${target.role ?? ''}"${target.name}"(${target.ref})` : ''} -> ${outcome.slice(0, 2000)}`);
         // 比较稳定的页面内容而非观测编号和引用，连续无变化时停止重复滚动或点击。
@@ -861,6 +890,17 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
           required: '连续动作未改变页面内容或滚动位置，请依据当前字段、弹窗和滚动容器重新定位；不要重复相同方向的页面滚动或改点无关模块。没有明确目标则停止。',
           unchangedActions: noProgress,
         };
+        if (decision.action.type === 'click' && /点击“(?:下一步|继续下一步|进入下一步|next)”/iu.test(step.text) && !outcome.startsWith('error:')) {
+          // 仅等待地址、步骤条或过渡按钮变化，不重复触发页面操作。
+          const until = Math.min(deadline, Date.now() + 15_000);
+          const active = (page: Observation) => JSON.stringify(page.evidence.find(item => item.source === 'step-states')?.actual);
+          while (latest.url === previous.url && active(latest) === active(previous) && latest.targets.some(item => item.visible && item.name === found?.name)
+            && Date.now() + SETTLE_MS < until) {
+            await new Promise(resolve => setTimeout(resolve, SETTLE_MS));
+            latest = await observe();
+          }
+          if (observationProgressKey(previous) === observationProgressKey(latest)) return finish('BLOCKED', '点击下一步后未观测到页面变化，停止操作');
+        }
         if (decision.action.type === 'upload' && !outcome.startsWith('error:')) {
           uploadBaseline = { decision, before: previous };
           // 文件检测阶段可能尚无上传中标识，等待新增预览或明确错误，不重复调用上传命令。
@@ -954,6 +994,22 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
       // 判定耗时可能已用完预算，超预算不能以 PASS 收尾。
       if (status === 'PASS') return remaining() > 0 ? finish('PASS') : finish('BLOCKED', timeoutReason());
       if (status === 'FAIL' && intent.kind === 'assertion') return finish('FAIL', '断言不成立');
+      // 点击成功后的证据不足先等待并重新核验，避免模型立即停止或改点无关入口；仍由判定器确认结果。
+      if (status === 'BLOCKED' && intent.kind === 'interaction' && clickBaseline
+        && clickEvidenceWaits < MAX_CLICK_EVIDENCE_WAITS && usedActions() < ctx.limits.maxActions && remaining() > SETTLE_MS) {
+        const milliseconds = Math.min(MAX_WAIT_MS, SETTLE_MS * 2 ** clickEvidenceWaits, remaining());
+        const wait: ActionDecision = { observationId: latest.id, reason: '点击后的响应证据尚未就绪，等待后重新采集', kind: 'act', action: { type: 'wait', milliseconds } };
+        clickEvidenceWaits += 1;
+        progress(`点击后的响应证据不足，等待后重新核验（${clickEvidenceWaits}/${MAX_CLICK_EVIDENCE_WAITS}）`);
+        const outcome = await ctx.port.act(wait.action, latest, remaining());
+        latest = await observe();
+        actions.push({ decision: wait, afterObservationId: latest.id, outcome });
+        attachActions(latest);
+        ctx.trace(`act ${JSON.stringify(wait)} -> ${outcome.slice(0, 2000)}`);
+        if (outcome.startsWith('error:')) return finish('BLOCKED', '点击后等待取证失败，停止操作');
+        checkClickResponse = true;
+        continue;
+      }
       lastFeedback = { checks: checks.map(({ conditionId, status: s, actual }) => ({ conditionId, status: s, actual })) };
     }
     return finish('BLOCKED', '超过决策轮次上限，仍未能完成步骤');

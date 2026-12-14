@@ -188,9 +188,11 @@ export function describeObservation(observation: Observation, scope = '') {
       observationId: observation.id, url: observation.url, capture,
       // 分组和区域共用同一编号表，因此上传分组与所属字段相同时仍能关联；日期、上传元数据通过副本压缩。
       // 不向模型传递执行用的真实选择器，也不修改原始控件；值、状态、候选编号及其他判定信息继续保留。
-      targets: targets.map(({ id, role, name, control, value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, date, dateCell, dateConfirm, selection, selected, optionPanel, cascade, tableRow, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, disabled, focused, readOnly, scroll, enterSubmitsForm, date: date ? { ...date, group: pathId(date.group) } : undefined, dateCell, dateConfirm, selection, selected, optionPanel, cascade: cascade ? { ...cascade, panel: pathId(cascade.panel) } : undefined, tableRow, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(tableRow && (selectionScope || projectedTables.has(tableRow.table)) ? `表格${tableRow.table}行${tableRow.row}` : context) + 1}` : undefined, href, visible })),
+      targets: targets.map(({ id, role, name, control, value, checked, disabled, busy, focused, readOnly, scroll, enterSubmitsForm, date, dateCell, dateConfirm, selection, selected, optionPanel, cascade, tableRow, upload, context, href, visible }) => ({ id, role, name: control?.label ?? name, field: control?.field, group: pathId(control?.group), value, checked, disabled, busy, focused, readOnly, scroll, enterSubmitsForm, date: date ? { ...date, group: pathId(date.group) } : undefined, dateCell, dateConfirm, selection, selected, optionPanel, cascade: cascade ? { ...cascade, panel: pathId(cascade.panel) } : undefined, tableRow, upload: upload ? { ...upload, scope: pathId(upload.scope), group: pathId(upload.group) } : undefined, context: context ? `row${contexts.indexOf(tableRow && (selectionScope || projectedTables.has(tableRow.table)) ? `表格${tableRow.table}行${tableRow.row}` : context) + 1}` : undefined, href, visible })),
       rowContexts: Object.fromEntries(contexts.map((context, index) => [`row${index + 1}`, context])),
       pageText, tableRows: tableProjection.length ? [] : tableRows, tableProjection,
+      // 弹窗正文来自独立采集，背景正文裁剪不表示当前弹窗内容缺失。
+      dialogs: evidence('dialog-text'),
       // 勾选断言需要完整行状态；单独保留紧凑副本，避免长商品行文本挤掉表头或后续行的实际勾选值。
       tableSelection,
       // 新增项来自宿主对动作前后控件的差集；采集不完整时不能用于证明新增。
