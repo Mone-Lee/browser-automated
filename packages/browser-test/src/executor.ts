@@ -56,7 +56,7 @@ const KIND_BY_SEMANTIC: Record<SemanticStep['semantic'], StepIntent['kind'][]> =
 };
 const RULE_FIELDS: Record<ConditionRule['type'], string[]> = {
   'text-present': ['text'], 'text-absent': ['text'], 'url-contains': ['value'],
-  'target-present': ['name'], 'target-absent': ['name'], 'tab-selected': ['name'], 'rows-exist': [], 'rows-all-contain': ['text'],
+  'target-minimum': [], 'target-present': ['name'], 'target-absent': ['name'], 'tab-selected': ['name'], 'rows-exist': [], 'rows-all-contain': ['text'],
 };
 const WRITE_PATTERN = /选择|勾选|选中|切换|输入|填写|取消|开启|关闭|上传|upload|创建|新增|添加|编辑|修改|提交|删除|保存|确定|确认|发布|支付|下架|上架|审核|驳回|create|add|edit|update|submit|delete|remove|save|confirm|publish|pay/iu;
 // 控件填写与选择本身不等于业务提交；回车判断仍单独禁止原文中的业务写入。
@@ -183,6 +183,7 @@ function validateIntent(raw: unknown, step: SemanticStep, entryOpened: boolean):
       || item.evidenceKind !== 'page' || item.rule || !/上传|\bupload\b/iu.test(step.text) || !/https?:\/\//u.test(step.text))) return `条件 ${item.id} 的上传完成标记缺少原文依据`;
     if (item.rule && item.evidenceKind !== 'page') return `条件 ${item.id} 的 ${item.evidenceKind} 证据不能附带页面规则`;
     if (item.rule) {
+      if (item.rule.type === 'target-minimum' && (!Number.isSafeInteger(item.rule.count) || item.rule.count < 1)) return '要求的元素数量无效';
       const fields = RULE_FIELDS[item.rule.type as ConditionRule['type']];
       if (!fields || fields.some(field => typeof (item.rule as unknown as Record<string, unknown>)[field] !== 'string' || !(item.rule as unknown as Record<string, string>)[field])) return `条件 ${item.id} 的规则无效`;
       if (item.rule.type === 'rows-exist' || item.rule.type === 'rows-all-contain') {
