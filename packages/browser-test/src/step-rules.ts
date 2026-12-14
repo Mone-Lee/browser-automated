@@ -57,6 +57,15 @@ export function scopedClickTargets(text: string, targets: ObservationTarget[]): 
     && [label, field && field + ' / ' + label].some(name => name && name.replace(/\s+/gu, '') === (item.control?.label ?? item.name).replace(/\s+/gu, '')));
 }
 
+/** 纯数字仍按业务选项文案处理，只有明确的位置词才按顺序取值。 */
+export function optionPosition(text: string): number | undefined {
+  const value = /选择“([^”]+)”$/u.exec(text)?.[1] ?? '';
+  if (/^(?:最后一(?:个选项|个|项)|末项)$/u.test(value)) return -1;
+  if (/^首(?:个|项)$/u.test(value)) return 1;
+  const token = /^第(\d+|[一二三四五六七八九])(?:项|个(?:选项)?)$/u.exec(value)?.[1];
+  return token ? (/^\d+$/u.test(token) ? Number(token) : '零一二三四五六七八九'.indexOf(token)) : undefined;
+}
+
 /** 返回规则可确定的解释；无法确定的句式返回 undefined。 */
 export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): Interpretation | undefined {
   const text = rawText.trim();
@@ -107,6 +116,8 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
   if (/^(?:在)?(?:查询结果)?(?:表格|列表|数据行)?(?:中[，,]?)?(?:仅|只)?(?:勾选|选中|选择)(?:表格|列表|数据行)?(?:前\s*[1-9]\d*\s*(?:行|条|个)|(?:表头)?全选(?:复选框)?|全部数据行)$/u.test(text) && /表格|列表|数据行/u.test(text)) {
     return single('interaction', text, /表头/u.test(text) ? '表头全选复选框已勾选' : text + '后，指定范围内的数据行已按要求勾选');
   }
+  const mode = /^(.*?)(取消|仅|只)(选择|勾选)(“[^”]+”(?:和“[^”]+”)*)$/u.exec(text);
+  if (mode && mode[1]) return single('interaction', text, mode[1] + (mode[2] === '取消' ? '已取消' : '仅') + mode[3] + mode[4]);
   const fill = new RegExp(`(?:输入|填写为)(${QUOTED})$`, 'u').exec(text);
   if (fill) {
     const subject = subjectOf(text, /(?:输入|填写为)“[^”]+”$/u);

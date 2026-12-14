@@ -108,6 +108,8 @@ export interface ObservationTarget {
   /** 选择状态来自组件本身，搜索框的输入值不能替代已选值。 */
   selection?: { native: boolean; multiple: boolean; expanded: boolean; panel?: string; selected: string[]; options?: Array<{ label: string; value: string; disabled: boolean }> };
   optionPanel?: string;
+  /** 仅为有布局的真实选项记录顺序可信度，虚拟列表不从局部节点推断总序。 */
+  optionOrder?: { complete: boolean };
   /** 级联节点所属面板及从 0 开始的菜单列，只沿原文路径逐层选择。 */
   cascade?: { panel: string; level: number };
   /** 下拉选项或级联菜单路径项的实际选中状态，不以焦点或悬停代替。 */

@@ -1,6 +1,6 @@
 /** 基于最新控件状态规划上传、日期、选择和表格勾选；每次只产生一个受门禁约束的动作，并确定性核验直接结果。 */
 import { normalizeDateInputValue } from '#browser-core/date-option';
-import { requestedRowOf, scopedClickTargets } from './step-rules.js';
+import { optionPosition, requestedRowOf, scopedClickTargets } from './step-rules.js';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, ObservationTarget, StepCondition, StepIntent } from './types.js';
 
 /** 仅保留紧邻上一步成功填写的输入身份，不跨场景继承焦点或输入值。 */
@@ -10,6 +10,9 @@ export interface PendingInput {
   value: string;
   role: string;
 }
+
+// 下拉搜索允许短暂等待异步结果；等待计入原有动作预算，不重新发送输入或选择请求。
+const SELECT_RESULT_WAITS = [500, 1000, 2000, 4000];
 
 /** 控件字段标签允许带必填星号和冒号，业务取值仍须精确匹配。 */
 function fieldName(value: string): string {
@@ -38,18 +41,47 @@ export function uploadPreviewIdentities(previews: string[]): string[] {
   return [...groups].flatMap(([identity, variants]) => Array(Math.max(...variants.values())).fill(identity) as string[]);
 }
 
-/** 只核验原文完整描述的单字段选择结果，复杂组合条件继续交给原判定流程。 */
-export function verifyControlCondition(intent: StepIntent, observation: Observation, condition: StepCondition): CheckResult[] | undefined {
+/** 按面板内的真实顺序取唯一可用选项。虚拟列表只渲染局部时不能推断首尾。 */
+function orderedOption(combo: ObservationTarget, observation: Observation, position: number) {
+  const selection = combo.selection;
+  if (!selection || !position || observation.capture.targetsTruncated || observation.capture.probeFailed) return undefined;
+  const nodes = observation.targets.filter(item => item.role === 'option' && selection.panel && item.optionPanel === selection.panel && item.optionOrder);
+  if (!selection.native && (!selection.expanded || nodes.some(item => !item.optionOrder?.complete))) return undefined;
+  const entries = selection.native ? selection.options : nodes.map(item => ({ label: item.control?.label ?? item.name, disabled: item.disabled }));
+  const index = position === -1 ? -1 : position - 1;
+  const entry = entries?.at(index);
+  if (!entry?.label || entry.disabled || entries?.filter(item => item.label === entry.label).length !== 1) return undefined;
+  return { label: entry.label, node: selection.native ? undefined : nodes.at(index) };
+}
+
+/** 面板关闭后，用操作前的选项顺序还原目标文案，再与最新观测中的真实已选值比对。 */
+export function verifyControlCondition(intent: StepIntent, observation: Observation, condition: StepCondition, expanded?: Observation): CheckResult[] | undefined {
   if (intent.semantic !== 'When' || intent.conditions.length !== 1 || condition.evidenceKind !== 'page' || condition.rule) return undefined;
-  const match = /^When\s+[「“"]([^」”"]+)[」”"](?:选择|切换为)[「“"]([^」”"]+)[」”"]$/u.exec(intent.source.original);
-  if (!match || observation.capture.probeFailed) return undefined;
-  const targets = observation.targets.filter(item => fieldName(item.control?.field ?? '') === fieldName(match[1])
-    && (item.selection || item.role === 'switch'));
-  if (targets.length !== 1) return undefined;
-  const target = targets[0];
+  const text = intent.source.original;
+  const match = /^(?:When|And)\s+(?:在)?[「“"]([^」”"]+)[」”"](?:中)?(?:取消|仅|只)?(?:选择|切换为)[「“"]([^」”"]+)[」”"]$/u.exec(text);
+  const position = optionPosition(text);
+  if (!match && position === undefined) return undefined;
+  const field = match?.[1] ?? /“([^”]+)”/u.exec(text)?.[1];
+  const row = requestedRowOf(text);
+  const targets = observation.targets.filter(item => fieldName(item.control?.field ?? '') === fieldName(field ?? '')
+    && (row === undefined || item.tableRow?.position === row) && (item.selection || item.role === 'switch'));
+  const target = targets.length === 1 ? targets[0] : undefined;
+  if (position !== undefined || (match && target?.selection)) {
+    const source = target?.selection?.native ? observation : expanded;
+    const prior = source?.targets.filter(item => item.selection && item.control?.field === target?.control?.field
+      && item.selection.panel === target?.selection?.panel && (row === undefined || item.tableRow?.position === row)) ?? [];
+    const label = position === undefined ? match?.[2] : source && source.url === observation.url && prior.length === 1 ? orderedOption(prior[0], source, position)?.label : undefined;
+    const operation = text.replace(/“[^”]*”/gu, '');
+    const selected = target?.selection?.selected;
+    const passed = label && selected && !observation.capture.probeFailed && !observation.capture.targetsTruncated
+      && !target?.selection?.expanded && selected.includes(label) === !/取消/u.test(operation) && (!/仅|只/u.test(operation) || selected.length === 1);
+    const evidenceIds = [...new Set([source ?? observation, observation].map(page => page.id + '-targets'))];
+    return [{ conditionId: condition.id, by: 'rule', status: passed ? 'PASS' : 'BLOCKED', actual: { label, selected }, evidenceIds }];
+  }
+  if (!match || !target || observation.capture.probeFailed) return undefined;
   const desired = ['是', '开启', '启用'].includes(match[2]) ? true : ['否', '关闭', '停用'].includes(match[2]) ? false : undefined;
-  if (!target.selection && desired === undefined) return undefined;
-  const passed = target.selection ? target.selection.selected.includes(match[2]) : target.checked === desired;
+  if (desired === undefined) return undefined;
+  const passed = target.checked === desired;
   return [{ conditionId: condition.id, by: 'rule', status: passed ? 'PASS' : 'BLOCKED', actual: target, evidenceIds: [`${observation.id}-targets`] }];
 }
 
@@ -215,23 +247,24 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
 
   if (!/选择|勾选|选中|切换|开启|关闭|启用|停用/u.test(text)) return undefined;
   const options = quotes.slice(1);
-  const choiceTargets = fieldTargets.filter(item => ['checkbox', 'radio', 'switch'].includes(item.role ?? ''));
+  const choiceTargets = fields.filter(item => ['checkbox', 'radio', 'switch'].includes(item.role ?? ''));
   if (choiceTargets.length) {
     if (new Set(choiceTargets.map(item => item.control?.group)).size !== 1 || !choiceTargets[0].control?.group) return blocked('同名选择字段属于多个分组，无法唯一确定操作范围');
-    const exclusive = /仅|只/u.test(text);
+    const exclusive = /仅|只/u.test(operationText);
     // 引号中的“关闭”等文字是选项值；取消意图只从引号外的操作描述提取。
-    const operation = text.replace(/[「“"]([^」”"]+)[」”"]/gu, '');
-    const deselect = /取消/u.test(operation);
+    const deselect = /取消/u.test(operationText);
     if (choiceTargets.length === 1 && choiceTargets[0].role === 'switch') {
-      const off = deselect || /关闭|停用/u.test(operation) || options.some(item => ['否', '关', '关闭', '停用'].includes(item));
-      const checked = !off && (/开启|启用|打开/u.test(operation) || options.some(item => ['是', '开', '开启', '启用', '打开'].includes(item)));
+      const off = deselect || /关闭|停用/u.test(operationText) || options.some(item => ['否', '关', '关闭', '停用'].includes(item));
+      const checked = !off && (/开启|启用|打开/u.test(operationText) || options.some(item => ['是', '开', '开启', '启用', '打开'].includes(item)));
       if (!checked && !off) return undefined;
       const target = choiceTargets[0];
       return target.checked === checked ? check() : { ...base, kind: 'act', action: { type: 'set-checked', targetId: target.id, checked }, write: write('开关达到原文要求的状态') };
     }
     if (!options.length || options.some(option => choiceTargets.filter(item => item.control?.label === option).length !== 1)) return undefined;
-    const target = choiceTargets.find(item => options.includes(item.control!.label) ? item.checked !== !deselect : exclusive && item.checked === true);
+    if (exclusive && (observation.capture.probeFailed || observation.capture.targetsTruncated)) return blocked('仅选择需要完整的选项分组');
+    const target = choiceTargets.find(item => options.includes(item.control!.label) ? item.checked !== !deselect : exclusive && item.checked === true && item.role !== 'radio');
     if (!target) return check();
+    if (!target.visible) return { ...base, kind: 'act', action: { type: 'scroll', targetId: target.id } };
     if (target.disabled) return blocked('要求选择的控件已禁用');
     return { ...base, kind: 'act', action: { type: 'set-checked', targetId: target.id, checked: options.includes(target.control!.label) && !deselect }, write: write('对应选项达到原文要求的勾选状态') };
   }
@@ -255,10 +288,25 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     return check();
   }
   const combos = fieldTargets.filter(item => item.selection);
+  if (optionPosition(text) !== undefined && (combos.length !== 1 || options.length !== 1)) return blocked('无法唯一关联按位置选择的下拉框');
   if (combos.length !== 1 || options.length !== 1) return undefined;
   const combo = combos[0];
-  const option = options[0];
-  const mode = /取消/u.test(text) ? 'deselect' : /仅|只/u.test(text) ? 'exclusive' : 'select';
+  let option = options[0];
+  const position = optionPosition(text);
+  if (position !== undefined) {
+    const selection = combo.selection!;
+    const dismissed = history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'press' && item.decision.action.key === 'Escape');
+    if (dismissed) return check();
+    if (!selection.native && !selection.expanded) {
+      if (history.some(item => item.target?.role === 'option')) return check();
+      return { ...base, kind: 'act', action: { type: 'click', targetId: combo.id } };
+    }
+    const entry = orderedOption(combo, observation, position);
+    if (!entry) return blocked('无法确认选项顺序，或指定选项缺失、禁用或同名');
+    if (entry.node && !entry.node.visible) return { ...base, kind: 'act', action: { type: 'scroll', targetId: entry.node.id } };
+    option = entry.label;
+  }
+  const mode = /取消/u.test(operationText) ? 'deselect' : /仅|只/u.test(operationText) ? 'exclusive' : 'select';
   const selected = combo.selection!.selected;
   const extra = mode === 'exclusive' ? selected.find(item => item !== option) : undefined;
   if (combo.disabled) return blocked('下拉选择框已禁用');
@@ -269,18 +317,27 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
   const nextOption = extra ?? option;
   const candidates = targets.filter(item => item.role === 'option' && (item.control?.label ?? item.name) === nextOption
     && (!combo.selection!.panel || item.optionPanel === combo.selection!.panel));
-  if (candidates.length === 1) return candidates[0].disabled ? blocked('目标下拉选项已禁用')
-    : { ...base, kind: 'act', action: { type: 'click', targetId: candidates[0].id }, write: write(extra || mode === 'deselect' ? '同一下拉框中对应选项已取消选择' : '下拉框已选择指定选项') };
-  // 未出现目标时仅填写当前字段的搜索框；其余滚动和异步加载由 Agent 根据新观测处理。
+  if (candidates.length > 1) return blocked(`同一下拉面板中存在多个“${nextOption}”选项，无法唯一选择`);
+  if (candidates.length === 1) {
+    const candidate = candidates[0];
+    if (candidate.disabled) return blocked('目标下拉选项已禁用');
+    return { ...base, kind: 'act', action: { type: 'click', targetId: candidate.id }, write: write(extra || mode === 'deselect' ? '同一下拉框中对应选项已取消选择' : '下拉框已选择指定选项') };
+  }
+  // 搜索值已写入时只等待和补采证据，不重复填写，也不把输入值当成已选值。
   if (!combo.readOnly && combo.value !== undefined && combo.value !== nextOption && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'fill' && item.target?.ref === combo.ref)) return { ...base, kind: 'act', action: { type: 'fill', targetId: combo.id, value: nextOption } };
-  const containers = targets.filter(item => item.scroll && (!combo.selection!.panel || item.optionPanel === combo.selection!.panel));
+  const containers = targets.filter(item => item.role === 'scroll-container' && item.scroll && (!combo.selection!.panel || item.optionPanel === combo.selection!.panel));
   if (containers.length === 1) {
     const container = containers[0];
     const state = container.scroll!;
     if (state.top > 0 && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'scroll')) return { ...base, kind: 'act', action: { type: 'scroll', targetId: container.id, direction: 'up' } };
     if (state.top + state.height < state.scrollHeight - 1) return { ...base, kind: 'act', action: { type: 'scroll', targetId: container.id, direction: 'down' } };
   }
-  return undefined;
+  const waits = history.filter(item => item.decision.kind === 'act' && item.decision.action.type === 'wait').length;
+  if (waits < SELECT_RESULT_WAITS.length) return {
+    ...base, reason: `等待下拉选项“${nextOption}”出现后重新取证`, kind: 'act',
+    action: { type: 'wait', milliseconds: SELECT_RESULT_WAITS[waits] },
+  };
+  return blocked(`下拉框已展开，等待并重新取证后仍未观测到“${nextOption}”选项；无法确认搜索结果已加载或选项存在`);
 }
 
 /** 先找原来的文件输入框；上传后输入框可能变化，再按原区域和字段找唯一匹配项。这里只查看上传结果，再次上传仍需重新检查控件。 */

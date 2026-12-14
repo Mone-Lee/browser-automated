@@ -13,7 +13,7 @@ import type { ActionDecision, ActionRecord, AtomicAction, CheckResult, Condition
 import { aggregate, judgeConditions } from './verdict.js';
 import type { JudgeClient } from './typesafe-judge.js';
 import { JudgeUnavailableError } from './judge-errors.js';
-import { requestedRowOf, ruleIntent, scopedClickTargets } from './step-rules.js';
+import { optionPosition, requestedRowOf, ruleIntent, scopedClickTargets } from './step-rules.js';
 
 /** 带继承后语义的步骤，And 的所属阶段由 run 计算，执行器不重新猜测。 */
 export interface SemanticStep extends FeatureStep {
@@ -336,7 +336,9 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
         if (!target.date || target.date.readOnly || !date || !intent.source.original.includes(action.value)) return { error: '日期目标不可填写或日期缺少当前步骤原文依据' };
         if ((target.date.min && date < target.date.min) || (target.date.max && date > target.date.max)) return { error: '目标日期超出允许范围', fatal: true };
       }
-      if (action.type === 'select-option' && (!target.selection?.native || typeof action.option !== 'string' || !action.option.trim() || !intent.source.original.includes(action.option) || target.selection.options?.filter(item => item.label === action.option && !item.disabled).length !== 1)) return { error: '原生选择必须对应原文及最新观测中的唯一可用选项' };
+      const position = optionPosition(intent.source.original);
+      const ordinal = position && target.selection?.options?.at(position === -1 ? -1 : position - 1);
+      if (action.type === 'select-option' && (!target.selection?.native || typeof action.option !== 'string' || !action.option.trim() || (position !== undefined ? !ordinal || ordinal.label !== action.option : !intent.source.original.includes(action.option)) || target.selection.options?.filter(item => item.label === action.option && !item.disabled).length !== 1)) return { error: '原生选择必须对应原文及最新观测中的唯一可用选项' };
       if (action.type === 'select-option' && action.mode && (!['select', 'deselect', 'exclusive'].includes(action.mode) || (action.mode === 'deselect' && !/取消/u.test(intent.source.original)) || (action.mode === 'exclusive' && !/仅|只/u.test(intent.source.original)))) return { error: '选择模式缺少原文依据', fatal: true };
       if (action.type === 'select-option' && action.mode === 'exclusive' && target.selection?.options?.some(item => item.disabled && item.label !== action.option && target.selection!.selected.includes(item.label))) return { error: '仅选择需要取消已有禁用选项，无法执行', fatal: true };
       if (action.type === 'set-checked') {
@@ -417,6 +419,8 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
   let uploadBaseline: { decision: ActionDecision; before: Observation } | undefined;
   // 点击后的核验需要保留动作前状态；滚动或等待取证时继续与这次点击前比较。
   let clickBaseline: Observation | undefined;
+  // 自定义下拉关闭后仍需按当时的选项序号核验，不能把“第一项”当作文案。
+  let expandedOptions: Observation | undefined;
   // 多槽位上传按实际写入次数计费，单个高层动作不能绕过步骤预算。
   const usedActions = () => actions.reduce((sum, item) => sum + (item.decision.kind === 'act' && item.decision.action.type === 'upload' ? item.decision.action.targetIds?.length ?? 1 : 1), 0);
   // 动作证据attachActions：把本步动作、当时的目标、执行结果及动作后观测编号加入证据。命令成功只能证明执行过，业务结果仍需页面证据。
@@ -748,7 +752,9 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
       const checkDecision: ActionDecision | undefined = !lastChecked && intent.kind === 'assertion'
         ? { observationId: latest.id, reason: '直接核验断言条件', kind: 'check', conditionIds: intent.conditions.map(condition => condition.id) }
         : undefined;
-      const controlDecision = !lastFeedback ? planControlAction(intent, latest, actions, pendingInput) : undefined;
+      // 选择核验受阻后，新观测仍可补全异步选项；同一份已检查的证据不重复规划。
+      const controlDecision: ActionDecision | undefined = !lastFeedback || (lastChecked !== latest.id && /选择/u.test(step.text))
+        ? planControlAction(intent, latest, actions, pendingInput) : undefined;
       if (controlDecision?.kind === 'blocked') ctx.trace(`control blocked ${JSON.stringify({
         reason: controlDecision.reasonCode, capture: latest.capture,
         checkboxes: latest.targets.filter(target => target.role === 'checkbox').map(({ id, name, checked, disabled, visible, tableRow }) => ({ id, name, checked, disabled, visible, tableRow })),
@@ -768,7 +774,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         }
       }
       progress('等待动作决策');
-      const decision = loginDecision ?? revealDecision ?? checkDecision ?? tabDecision ?? controlDecision ?? fastDecision ?? (!ctx.model ? noDecision(latest) : expandSelection(await ctx.model.json(DECIDE_PROMPT, {
+      const decision: ActionDecision = loginDecision ?? revealDecision ?? checkDecision ?? tabDecision ?? controlDecision ?? fastDecision ?? (!ctx.model ? noDecision(latest) : expandSelection(await ctx.model.json(DECIDE_PROMPT, {
         step: source.original,
         intent: { kind: intent.kind, scope: intent.scope, conditions: intent.conditions },
         confirmedEntryUrls: ctx.confirmedEntryUrls?.filter(url => originOf(url) === originOf(ctx.entryUrl ?? '')),
@@ -811,6 +817,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         continue;
       }
       if (decision.kind === 'act') {
+        if (optionPosition(step.text) !== undefined && latest.targets.some(item => item.selection?.expanded) && latest.targets.some(item => item.optionOrder)) expandedOptions = latest;
         const cost = decision.action.type === 'upload' ? decision.action.targetIds?.length ?? 1 : 1;
         if (usedActions() + cost > ctx.limits.maxActions) return finish('BLOCKED', `达到单步动作上限（已执行 ${usedActions()}/${ctx.limits.maxActions} 次，包含点击、滚动和等待），仍未完成；不是上下文长度限制`);
         if (decision === revealDecision && clippedLabel) revealedLabels.add(clippedLabel);
@@ -818,6 +825,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         const previous = latest;
         if (decision.action.type !== 'wait' && decision.action.type !== 'scroll') { ctx.tableSelection = undefined; ctx.pendingInput = undefined; }
         const actionNames: Record<AtomicAction['type'], string> = { open: '打开页面', click: '点击', fill: '填写输入框', press: '按键', scroll: '滚动', wait: '等待页面变化', upload: '上传图片', 'fill-date': '填写日期', 'select-option': '选择下拉选项', 'set-checked': '设置勾选状态' };
+        if (decision === controlDecision && decision.action.type === 'wait') progress(decision.reason);
         progress(`执行动作 ${usedActions() + 1}/${ctx.limits.maxActions}：${actionNames[decision.action.type]}`);
         try { outcome = await ctx.port.act(decision.action, latest, remaining()); } catch (error) {
           // 命令失败不盲目重放，重新观测后由模型根据实际状态决定。
@@ -826,10 +834,10 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         if (outcome.startsWith('error:')) progress('动作返回错误，重新采集页面核验实际状态');
         await new Promise(resolve => setTimeout(resolve, decision.action.type === 'wait' ? 0 : SETTLE_MS));
         latest = await observe();
-        const targetId = 'targetId' in decision.action ? decision.action.targetId : undefined;
-        const found = targetId ? previous.targets.find(item => item.id === targetId) : undefined;
+        const targetId: string | undefined = 'targetId' in decision.action ? decision.action.targetId : undefined;
+        const found: Observation['targets'][number] | undefined = targetId ? previous.targets.find(item => item.id === targetId) : undefined;
         if (decision.action.type === 'fill' && !outcome.startsWith('error:') && found?.control && ENTER_FILL_ROLES.has(found.role ?? '')) {
-          const input = latest.targets.find(item => item.control?.selector === found.control!.selector && item.focused);
+          const input: Observation['targets'][number] | undefined = latest.targets.find(item => item.control?.selector === found.control!.selector && item.focused);
           if (input?.value === decision.action.value) ctx.pendingInput = { url: latest.url, selector: found.control.selector, value: input.value, role: found.role! };
         }
         const uploadTargets = decision.action.type === 'upload' && decision.action.targetIds
@@ -929,7 +937,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         const uploadCheck = uploadBaseline?.decision.kind === 'act' && condition.evidenceKind === 'page'
           && (condition.completion === 'upload' || condition.expected === uploadBaseline.decision.write?.expected)
           ? verifyControlAction(uploadBaseline.decision, uploadBaseline.before, latest, condition) : undefined;
-        checks.push(...(uploadCheck ?? verifyControlCondition(intent, latest, condition) ?? await judgeConditions(intent, [condition], latest, ctx.judge, remaining(), ctx.model, ctx.trace)));
+        checks.push(...(uploadCheck ?? verifyControlCondition(intent, latest, condition, expandedOptions) ?? await judgeConditions(intent, [condition], latest, ctx.judge, remaining(), ctx.model, ctx.trace)));
       }
       ctx.trace(`checks ${JSON.stringify(checks)}`);
       let status = aggregate(checks);

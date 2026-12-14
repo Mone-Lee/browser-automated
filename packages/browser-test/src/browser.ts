@@ -298,6 +298,7 @@ const PROBE_SCRIPT = `(() => {
       : node.nodeType !== Node.ELEMENT_NODE || node.getAttribute('aria-hidden') === 'true' ? ''
         : node.getAttribute('aria-label') || Array.from(node.childNodes).map(accessibleText).join(' ');
     const snapshotName = role === 'button' && !element.hasAttribute('aria-labelledby') ? clean(accessibleText(element)) : undefined;
+    const virtualOptions = role === 'option' && element.closest('.rc-virtual-list-holder');
     return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, snapshotName, visible: actionable(clickElement), disabled, focused: document.activeElement === element, readOnly: element.readOnly === true, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
       ...(scrollable ? { scroll: { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight }, optionPanel: element.closest('[role="listbox"]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.querySelector('[role="listbox"][id]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.id || undefined } : {}),
       ...(element.matches('input, textarea') ? { enterSubmitsForm: !!element.form && !select && !picker && type !== 'search' && !element.closest('[role="search"]') } : {}),
@@ -317,6 +318,9 @@ const PROBE_SCRIPT = `(() => {
       ...(['menuitemcheckbox', 'menuitemradio', 'treeitem'].includes(role) || element.matches('.ant-cascader-menu-item, .el-cascader-node') ? {
         selected: element.getAttribute('aria-selected') === 'true' || element.getAttribute('aria-checked') === 'true'
           || element.matches('.ant-cascader-menu-item-active, .el-cascader-node.is-active'),
+      } : {}),
+      ...(role === 'option' && laidOut(element) && !element.closest('[aria-hidden="true"]') ? {
+        optionOrder: { complete: !element.closest('[data-virtualized]') && (!virtualOptions || virtualOptions.scrollHeight <= virtualOptions.clientHeight) },
       } : {}),
       ...(role === 'option' ? { selected: element.getAttribute('aria-selected') === 'true' || element.classList.contains('ant-select-item-option-selected') || element.classList.contains('selected'),
         // 虚拟列表的可见选项与无障碍列表是兄弟节点，用组件面板内的列表编号关联原组合框。
@@ -697,7 +701,7 @@ export function createBrowserPort(
           const found = target(action.targetId);
           if (!found.selection?.native) throw new Error('自定义下拉需先展开并观测真实选项');
           const options = found.selection.options?.filter(item => item.label === action.option && !item.disabled);
-          if (options?.length !== 1) throw new Error('原生下拉选项不存在、被禁用或不唯一');
+          if (options?.length !== 1 || found.selection.options?.filter(item => item.value === options[0].value).length !== 1) throw new Error('原生下拉选项不存在、被禁用或不唯一');
           if (found.selection.multiple) {
             return agent.evaluate(`(() => { const select = document.querySelector(${JSON.stringify(found.control?.selector ?? found.ref)}); if (!select || !select.multiple || select.disabled) throw new Error('选择框已变化'); for (const option of select.options) { if (${JSON.stringify(action.mode)} === 'exclusive') option.selected = option.value === ${JSON.stringify(options[0].value)}; else if (option.value === ${JSON.stringify(options[0].value)}) option.selected = ${action.mode !== 'deselect'}; } select.dispatchEvent(new Event('input', {bubbles:true})); select.dispatchEvent(new Event('change', {bubbles:true})); return '原生多选状态已更新'; })()`).trim();
           }
