@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { extractUploadUrls } from './control-actions.js';
 import { describeObservation, matchesNavigationTarget } from './model.js';
 import { fillValueOf } from './step-rules.js';
+import { createTypeSafeFetch } from './typesafe-transport.js';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, StepCondition, StepIntent } from './types.js';
 
 /** 候选列来自同一张表的表头及数据行，模型只能选择现有编号。 */
@@ -71,7 +72,7 @@ function boundedState(value: unknown, options: Record<string, string>): string {
 /** 使用官方环境变量配置客户端；确定服务不可用时快速失败，保留请求级错误的后续恢复能力。 */
 export function createTypeSafeJudge(onUnavailable?: (message: string) => void): JudgeClient {
   if (!process.env.TYPESAFE_API_KEY) throw new Error('AI 判定需要设置 TYPESAFE_API_KEY');
-  const client = new TypeSafeClient({ retry: { maxRetries: 0 } });
+  const client = new TypeSafeClient({ retry: { maxRetries: 0 }, fetch: createTypeSafeFetch() });
   let unavailable: string | undefined;
   let visualUnavailable: string | undefined;
   return {

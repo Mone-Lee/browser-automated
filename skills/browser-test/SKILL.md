@@ -15,7 +15,7 @@ description: 从 XMind 用例、browser-opt 流程、需求文档、截图及数
 node "<Skill目录>/scripts/browser-test.mjs" --help
 ```
 
-需要 Node.js 24+ 及已构建的本地 CLI。缺少构建产物时，按脚本提示在仓库执行 `npm ci`（依赖未安装时）及 `npm run build -w browser-test`，然后重新调用。源码修改后重新构建。脚本检测到 `HTTP_PROXY` 或 `HTTPS_PROXY` 时会用 Node 的环境代理启动 CLI，使 TypeSafe 请求沿用当前代理出口。脚本保留调用方工作目录：Gherkin 位于该目录的 `.browser-test/features/`，运行产物位于 `.browser-test/artifacts/`，不存在时由 CLI 创建；输入文件可使用绝对路径或相对路径。
+需要 Node.js 24+ 及已构建的本地 CLI。缺少构建产物时，按脚本提示在仓库执行 `npm ci`（依赖未安装时）及 `npm run build -w browser-test`，然后重新调用。源码修改后重新构建。TypeSafe 客户端自动使用环境 HTTP／HTTPS 代理，缺失时读取 macOS 已启用的系统手动代理；调用方只需配置 `TYPESAFE_API_KEY`，无需额外的 Node 代理启动参数。脚本保留调用方工作目录：Gherkin 位于该目录的 `.browser-test/features/`，运行产物位于 `.browser-test/artifacts/`，不存在时由 CLI 创建；输入文件可使用绝对路径或相对路径。
 
 ## 请求与参数映射
 

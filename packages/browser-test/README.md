@@ -103,7 +103,7 @@ EOF
 
 CLI 启动时自动读取当前工作目录的 `.env.local`，文件已被 Git 忽略；终端中已设置的同名环境变量优先。SDK 默认入口为 `https://api.typesafe.ai`，可选在该文件设置 `TYPESAFE_BASE_URL`。缺少密钥时 `run` 在打开浏览器前报错；调用失败时停止整次运行，不发送 `agent-request` 请求。trace 记录 TypeSafe 耗时、结论和证据编号，CLI 的 `result.json` 判定来源为 `rule` 或 `typesafe`。已返回的有效结论不交给 Agent 重判；无效证据不能作为 PASS／FAIL。截图条件需要真实视觉证据，外部数据条件需要直接证据，缺少时 BLOCKED；这些内部协议不表示 CLI 已支持任意截图或数据库断言句式。
 
-TypeSafe 返回 HTTP 451 和 `not available in your region` 时，表示服务端拒绝当前网络出口，并非 API Key、模型名或余额错误。`run` 会立即中止并说明原因，不会改用当前 Agent；要恢复 jev，须让启动 browser-test 的 Node.js 进程使用 TypeSafe 支持的网络出口，或联系 TypeSafe 支持确认账号可用地区。Skill 启动脚本检测到 `HTTP_PROXY` 或 `HTTPS_PROXY` 时会自动追加 Node 24 的 `--use-env-proxy`；直接运行 `browser-test` bin 时可设置 `NODE_USE_ENV_PROXY=1`。代理变量必须在启动 Node 前存在，写入运行中才读取的 `.env.local` 不会启用 Node 代理。仅把 `TYPESAFE_BASE_URL` 改成 `api.us.*` 不能绕过入口的地域校验，也不应把 API Key 交给非官方中转服务。
+调用方只需配置 `TYPESAFE_API_KEY`。TypeSafe 客户端自动使用 `HTTP_PROXY`／`HTTPS_PROXY`（也支持小写），缺失时读取 macOS 已启用的系统 HTTP／HTTPS 手动代理；`NO_PROXY`／`no_proxy` 优先于系统例外。直接运行 CLI、Skill 与库接口使用相同传输，不需要设置 `NODE_USE_ENV_PROXY` 或追加 Node 启动参数，CLI 从 `.env.local` 读取的代理配置也会生效。代理仅用于 TypeSafe 客户端，不修改全局网络设置；未配置代理时直连。系统 PAC、仅 SOCKS 代理不在自动读取范围内。若现有网络出口仍返回 HTTP 451 和 `not available in your region`，运行会中止，需检查系统网络或联系 TypeSafe 支持；token 无法改变服务可用地区。
 
 ### 当前 Agent 协作
 

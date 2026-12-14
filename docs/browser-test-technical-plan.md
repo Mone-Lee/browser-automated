@@ -124,7 +124,7 @@ flowchart TB
 
 `browser-test` 的 Skill 负责把 XMind 意图映射到当前阶段已经实现的 CLI 能力，不在 Skill 内复制 XMind 解析或执行逻辑。局部用例截图例外地由 Agent 直接解释，因为它们是对话中的用例选择介质，不是 CLI 可导入的 XMind 结构化文件；解释只保留可见层级和原文，裁切或模糊信息显式标记待确认。开发阶段即可把仓库内 Skill 安装或链接到本机 Agent Skills 目录，通过 `/browser-test` 做本地联调；尚未实现的能力必须明确提示当前边界，不能用临时提示词模拟成功。
 
-当前技术栈：Node.js 24+、TypeScript、ESM、agent-browser（可选 peer 依赖 `>=0.33.1 <0.35.0`，执行 Web 时需要）；包依赖为 fflate、`@typesafe-ai/sdk` 和 sharp。共享 browser-core 随包构建，不独立发布。
+当前技术栈：Node.js 24+、TypeScript、ESM、agent-browser（可选 peer 依赖 `>=0.33.1 <0.35.0`，执行 Web 时需要）；包依赖为 fflate、`@typesafe-ai/sdk`、undici 和 sharp。共享 browser-core 随包构建，不独立发布。
 
 生成草案通过 `model.ts` 的文件通道委托调用方 Agent，或由 Agent 先起草步骤 JSON，再通过 `--steps` 导入。CLI 不读取聊天产品凭据。`run` 则必须配置 `TYPESAFE_API_KEY`：步骤由规则解释，控件动作由原文与当前观测组装，jev 负责元素选择、表格列映射和规则外判定。库接口仍允许显式注入 `ModelClient`，保留批量解释和 Agent 回退能力；该扩展路径不是 CLI 默认行为。
 
@@ -380,7 +380,7 @@ CLI 自动读取调用目录 `.env.local`，现有环境变量优先。`run` 必
 
 视觉判定使用真实截图，内存中等比缩放并补白到每边 280～1568 像素，保留原图。内部视觉或外部数据证据协议不代表当前规则已能解释任意视觉或数据库断言。trace 记录调用耗时和证据编号；CLI 判定来源为 `rule` 或 `typesafe`，`agent` 仅用于显式注入 model 的库路径。
 
-Skill 启动脚本检测到 HTTP／HTTPS 代理环境变量时使用 Node 环境代理；直接启动 bin 可在启动前设置 `NODE_USE_ENV_PROXY=1`。仅在运行中读取的 `.env.local` 设置代理不会启用 Node 代理。服务地域拒绝需解决实际网络出口或服务可用性，不能改用当前 Agent 继续 CLI 运行。
+TypeSafe 客户端通过专用传输自动使用环境 HTTP／HTTPS 代理（含小写变量），缺失时读取 macOS 已启用的系统手动代理；代理例外优先使用环境配置，否则使用系统例外。CLI、Skill 与库接口不依赖 Node 代理启动参数，运行时读取的 `.env.local` 代理配置也生效。不修改全局代理，不自动解析 PAC 或仅 SOCKS 配置；无代理时直连。服务地域拒绝仍需解决实际网络出口或服务可用性，不能改用当前 Agent 继续 CLI 运行。
 
 ### 5.2 最小运行时协议与执行循环
 
