@@ -205,10 +205,10 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
       && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'click' && item.target?.ref === input.ref)) {
       return { ...base, kind: 'act', action: { type: 'click', targetId: input.id } };
     }
-    if (!input.date!.readOnly) return { ...base, kind: 'act', action: { type: 'fill-date', targetId: input.id, value: rawDates[index] }, write: write('对应日期输入已接收指定日期') };
     const cells = targets.filter(item => item.dateCell?.value === desired[index]!.slice(0, 10));
-    if (cells.length === 1) return cells[0].disabled ? blocked('目标日期不可选')
-      : { ...base, kind: 'act', action: { type: 'click', targetId: cells[0].id }, write: write('对应日期输入已选择指定日期') };
+    if (cells.length === 1 && cells[0].disabled) return blocked('目标日期不可选');
+    if (!input.date!.readOnly) return { ...base, kind: 'act', action: { type: 'fill-date', targetId: input.id, value: rawDates[index] }, write: write('对应日期输入已接收指定日期') };
+    if (cells.length === 1) return { ...base, kind: 'act', action: { type: 'click', targetId: cells[0].id }, write: write('对应日期输入已选择指定日期') };
     if (!history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'click' && item.target?.ref === input.ref)) return { ...base, kind: 'act', action: { type: 'click', targetId: input.id } };
     return undefined;
   }

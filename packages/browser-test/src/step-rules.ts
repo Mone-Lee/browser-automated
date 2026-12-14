@@ -4,6 +4,7 @@
  * 由调用方直接受阻并提示改写，不用模板削弱或改写原文预期。点击与按键没有原文预期，只声明“页面已有对应响应”，
  * 具体是否发生交给 TypeSafe 基于页面证据判定。
  */
+import { normalizeDateInputValue } from '#browser-core/date-option';
 import type { ObservationTarget, StepIntent } from './types.js';
 
 type Interpretation = Pick<StepIntent, 'kind' | 'scope' | 'conditions'>;
@@ -96,7 +97,8 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     return single('interaction', clause, `${clause}后，对应区域出现${urls.length}张新增图片预览，上传完成且无错误`, { completion: 'upload' });
   }
   // 日期范围必须保留两端取值，交由日期动作层核验格式、先后顺序及面板关闭状态。
-  if (/^“[^”]+”选择“\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?”到“\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?”$/u.test(text)) {
+  const dates = /^(?:在)?“[^”]+”(?:中)?选择“([^”]+)”\s*(?:到|至)\s*“([^”]+)”$/u.exec(text);
+  if (dates && normalizeDateInputValue(dates[1]) && normalizeDateInputValue(dates[2])) {
     return single('interaction', text, `${text}后，对应日期范围的起止值均已生效且日期选择面板已关闭`);
   }
   if (/^在查询结果表格中，勾选表格首行的全选复选框$/u.test(text)) {
