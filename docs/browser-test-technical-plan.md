@@ -1,6 +1,6 @@
 # browser-test 技术设计：Gherkin 驱动的 Web 与微信小程序测试
 
-> 更新基准：2026-11-30。本文记录当前实现及后续设计，依据 `packages/browser-test/src/`、仓库内 Skill 和本地运行报告核对。已实现 XMind 导入、多来源结构化用例输入、Gherkin 引导生成与审阅、受限语法解析、单应用 Web 执行、登录态复用、人工接管与证据报告。2026-11-25 的商品列表运行已有 3 个场景、30 个步骤通过；2026-11-29 已完成商品查询、取消删除及删除后“已删除”查询验收，2026-11-30 已从列表点击“编辑”完成 6 个 SKU 会员价保存后重入核验，场景 21/21 步 PASS；确认删除后的编码查询已有实际点击与“已删除”记录证据，目标无法精确定位时按预期 BLOCKED 且未误选。删除即时核验及查询动作历史判定仍有自动流程阻塞，详见 5.5。小程序执行适配器与 MSW 尚未实现；相关章节仅为后续设计。使用方式另见[包 README](../packages/browser-test/README.md)与[开发记录](browser-test-development.md)。
+> 更新基准：2026-12-12，依据当前源码核对。**browser-test 开发中，尚未发布 npm 包，仅支持仓库本地构建与联调，完整业务验收尚未完成。** 本文“已实现”表示代码进度，不表示发布状态。已实现多来源 Gherkin 生成与审阅、受限语法解析、单应用 Web 执行、登录态复用、人工接管与证据报告。当前 CLI 采用规则解释步骤及 TypeSafe jev 选择与判定，不使用当前 Agent 运行时兜底。小程序与 MSW 尚未实现；5.5 保留历史验收，不能视为当前版本重新通过。本文更新未执行真实业务流程。另见[包 README](../packages/browser-test/README.md)与[开发记录](browser-test-development.md)。
 
 ## 1. 背景与目标
 
@@ -9,7 +9,7 @@ Web 应用与微信小程序测试用例以 XMind 维护，开发联调和问题
 `browser-test` 的起点是：**用户提供 XMind 用例、局部用例图片，或需求文档、截图及数据资料**。先读取材料并确认用例，再执行并输出报告，不要求访问业务仓库或准备项目配置。已有 `.feature` 也可以直接审阅或执行。
 
 - XMind 由 CLI 导入；browser-opt 保存的流程 JSON 通过 `feature gen --workflow` 导入为完整场景，保留原序和来源，直接沿用 `target.url`，由当前 Agent 区分前提、操作与验证点，不执行流程；需求文档、截图及数据资料由 Agent 读取并整理为统一用例 JSON，经 `feature gen --cases` 进入相同的生成与确认流程。CLI 不直接解析这些原始附件。
-- 运行时由 AI 解释步骤，当前 Web 通过 agent-browser 操作和观测；后续小程序计划通过微信开发者工具 `wechatide` 接入。
+- 当前 CLI 运行时由 `step-rules.ts` 解释受支持句式，当前 Web 通过 agent-browser 操作和观测；后续小程序计划通过微信开发者工具 `wechatide` 接入。
 - 确定性规则优先判定，AI 只负责动作选择和规则无法覆盖的局部语义判断；证据不足一律 BLOCKED。
 
 核心原则：
@@ -60,6 +60,8 @@ flowchart TB
         FP[feature.ts<br/>解析 + 拒绝 TODO]
         AM[model.ts<br/>调用方 Agent 文件通道]
         RUN[run.ts<br/>单命令编排]
+        SR[step-rules.ts<br/>确定性步骤解释]
+        CT[control-actions.ts<br/>控件动作与结果核验]
         EX[executor.ts<br/>步骤意图 / 动作校验 / 完成条件]
         BR[browser.ts<br/>Web 适配]
         WX[wechatide.ts<br/>小程序适配，尚未实现]
@@ -69,7 +71,7 @@ flowchart TB
     end
 
     subgraph AI[AI 能力]
-        CA[调用方 Agent<br/>草案 / 解释 / 决策 / 判定兜底]
+        CA[调用方 Agent<br/>生成草案]
         JEV[TypeSafe jev<br/>元素选择 / 表格列映射 / 页面与截图判定]
     end
 
@@ -99,12 +101,14 @@ flowchart TB
     CLI --> FP --> RUN
     RUN <-->|人工登录或补充条件证据| U[用户]
     RUN --> EX
-    EX --> AM
+    EX --> SR
+    EX --> CT
+    EX --> TJ
     EX --> BR --> AB --> APP
     EX -. 后续 .-> WX -.-> WI -.-> MP
     EX --> VD
     VD --> TJ --> JEV
-    VD -. jev 缺失或调用失败 .-> AM
+    TJ -. 服务调用失败 .-> STOP[中止整次运行]
     VD --> RP --> OUT
     EX --> OUT
     RUN -. 后续数据适配器 .-> MOCK
@@ -120,9 +124,9 @@ flowchart TB
 
 `browser-test` 的 Skill 负责把 XMind 意图映射到当前阶段已经实现的 CLI 能力，不在 Skill 内复制 XMind 解析或执行逻辑。局部用例截图例外地由 Agent 直接解释，因为它们是对话中的用例选择介质，不是 CLI 可导入的 XMind 结构化文件；解释只保留可见层级和原文，裁切或模糊信息显式标记待确认。开发阶段即可把仓库内 Skill 安装或链接到本机 Agent Skills 目录，通过 `/browser-test` 做本地联调；尚未实现的能力必须明确提示当前边界，不能用临时提示词模拟成功。
 
-当前技术栈：Node.js 24+、TypeScript、ESM、agent-browser（可选 peer 依赖，执行 Web 时需要）；包依赖为 fflate（读取 XMind ZIP）、`@typesafe-ai/sdk`（jev）和 sharp（截图适配），当前未引入 Zod。草案、批量步骤解释和复杂动作使用调用方 Agent 的 AI 能力；普通元素选择、表格列映射、规则外页面与截图判定接入 TypeSafe jev。后续 `wechatide` 按[微信开发者工具 Skills 官方文档](https://developers.weixin.qq.com/miniprogram/dev/devtools/Skills.html)接入，运行时读取当前安装版本随附的 Skill 和工具参数，不在包内复制固定工具清单。
+当前技术栈：Node.js 24+、TypeScript、ESM、agent-browser（可选 peer 依赖 `>=0.33.1 <0.35.0`，执行 Web 时需要）；包依赖为 fflate、`@typesafe-ai/sdk` 和 sharp。共享 browser-core 随包构建，不独立发布。
 
-“调用方 Agent”是启动 `browser-test` 并持续处理其请求的 AI 宿主，例如在 ChatGPT／Codex 中调用 Skill 的当前 Agent；所选模型是该 Agent 的推理能力，不是 CLI 内部创建的客户端。CLI 不读取 ChatGPT 或 OpenAI API Key，也不能自行访问聊天会话，而是通过 `model.ts` 的文件协议把结构化问题交回宿主。宿主使用当前会话已有的模型能力生成回复，因此只有脱离 Agent 宿主直接集成 OpenAI API 时，外部调用方才需要自行实现 `ModelClient` 并管理相应凭据。TypeSafe jev 是独立的可选判定服务，仅由 `typesafe-judge.ts` 使用 `TYPESAFE_API_KEY` 访问，不向调用方 Agent 提供草案或动作能力。
+生成草案通过 `model.ts` 的文件通道委托调用方 Agent，或由 Agent 先起草步骤 JSON，再通过 `--steps` 导入。CLI 不读取聊天产品凭据。`run` 则必须配置 `TYPESAFE_API_KEY`：步骤由规则解释，控件动作由原文与当前观测组装，jev 负责元素选择、表格列映射和规则外判定。库接口仍允许显式注入 `ModelClient`，保留批量解释和 Agent 回退能力；该扩展路径不是 CLI 默认行为。
 
 ## 3. 端到端时序
 
@@ -162,77 +166,37 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    actor U as 开发者／测试人员
+    actor U as 用户或调用方 Agent
     participant C as CLI run
-    participant F as feature.ts
-    participant R as run.ts
-    participant M as model.ts 文件通道
-    participant A as 调用方 Agent
-    participant B as browser.ts
-    participant AB as agent-browser
-    participant P as 页面
-    participant V as verdict.ts
+    participant R as run.ts / executor.ts
+    participant S as step-rules.ts / control-actions.ts
+    participant B as browser.ts / agent-browser
     participant T as TypeSafe jev
-    participant RP as report.ts
-
-    U->>A: 请求执行 x.feature
-    A->>C: 启动 run 并保持进程
-    C->>F: 解析
-    F-->>C: 步骤（文件、行号、原文）；含 TODO 则拒绝
-    C->>R: 已确认的 feature
-    R->>R: 检查用例中的入口与当前运行条件；缺少入口则 BLOCKED 并提示补充用例
-    R->>M: 首个可执行场景前，按语义和原文去重并批量解释步骤
-    M-->>A: agent-request
-    A->>M: 批量返回步骤意图与完成条件
-    M-->>R: 本次运行内的意图缓存
-    loop 按原文顺序处理每个步骤
-        R->>R: 复用已解释的意图
-        opt 缓存项无效或需要复核
-            R->>M: 按原文请求步骤意图与完成条件
-            M-->>A: agent-request
-            A->>M: 原子写入同编号结构化回复
-            M-->>R: StepIntent（保留文件和行号）
-        end
-        opt 入口或登录核验发现需要人工操作
-            R->>U: 请求人工接管
-            U-->>R: 明确完成后恢复同一会话并重新核验
-        end
-        loop 尚未完成且未超过动作或时间预算
-            R->>B: 获取新观测及截图
-            B->>AB: snapshot / 受控只读观测
-            AB-->>B: 页面、候选元素与状态
-            B-->>R: 带编号的观测
-            alt 需要页面操作或只读取证
-                R->>M: 请求选择单个动作
-                M-->>A: agent-request
-                A->>M: ActionDecision
-                M-->>R: 结构化决定
-                R->>R: 校验目标、范围与写入原文依据
-                R->>B: 经校验的原子动作
-                B->>AB: open / click / fill / press / wait / scroll
-                AB->>P: 执行
-                B-->>R: 命令结果；下一轮重新观测
-            else 核验前提或断言
-                R->>V: 原文、完成条件与证据
-                alt 有确定性规则
-                    V->>V: 本地规则判定
-                else 规则无法覆盖且 jev 可用
-                    V->>T: 原步骤、条件、压缩观测与证据候选
-                    T-->>V: PASS / FAIL / BLOCKED + 证据选择
-                else jev 缺失或调用失败
-                    V->>M: 请求调用方 Agent 兜底判定
-                    M-->>A: agent-request
-                    A->>M: 状态、实际观测与证据编号
-                    M-->>V: 结构化判定
-                end
-                V-->>R: 校验后的 PASS / FAIL / BLOCKED，by: rule / typesafe / agent
+    U->>C: run 已确认的.feature
+    C->>C: 解析、拒绝 TODO、检查 TYPESAFE_API_KEY
+    C->>R: 启动 Web 运行（不注入 ModelClient）
+    loop 按场景和步骤原序执行
+        R->>S: 提取入口或解释受支持句式
+        alt 不支持的句式
+            S-->>R: BLOCKED
+        else 可执行
+            R->>B: 观测页面、目标与截图
+            opt 需要登录接管
+                R->>U: handoff-required / signalFile
+                U->>R: 明确完成后恢复并复核
             end
+            R->>S: 依据原文组装控件动作
+            opt 需要元素选择或规则外判定
+                R->>T: 原文、当前观测与证据候选
+                T-->>R: 有限动作或带证据的结论
+            end
+            R->>B: 执行通过门禁的动作，重新观测
+            R->>R: 核验完成条件并记录结果
         end
-        R->>R: 记录动作链与检查结果；失败或阻塞则终止本场景
     end
-    R->>RP: 全部步骤结果
-    RP-->>U: result.json、report.md、shots、trace.log
-    C-->>U: 退出码 0 / 1 / 2
+    Note over R,T: TypeSafe 调用失败中止整次运行，剩余步骤记为未执行
+    R-->>C: result.json / report.md / shots / trace.log
+    C-->>U: 0=PASS，1=FAIL，2=BLOCKED 或工具错误
 ```
 
 ### 3.3 执行：run（微信小程序，尚未实现）
@@ -368,7 +332,7 @@ XMind 用例不定义独立的 `caseId`。原文已有编号时，它仍作为�
 
 ### 4.3.2 登录态复用（已实现）
 
-接管通道与登录态复用分别验收：非交互运行通过 `handoff-required` 通知中的独立信号文件恢复同一浏览器，交互终端支持输入恢复；恢复后重新观测，由规则、jev 或当前 Agent 核验登录前提。自动登录态及 Chrome profile 均不能满足登录要求时，回落到此接管通道。
+接管通道与登录态复用分别验收：非交互运行通过 `handoff-required` 通知中的独立信号文件恢复同一浏览器，交互终端支持输入恢复；恢复后重新观测，由规则与 jev 核验登录前提（库注入 model 时可扩展）。自动登录态及 Chrome profile 均不能满足登录要求时，回落到此接管通道。
 
 本节已实现与 `browser-opt` 一致的“优先 state、其次 Chrome profile、最后 HANDOFF”流程，只用于减少重复人工登录，不是项目预设。仅适用于 Web，小程序的登录规则见 5.3。两个工具共用 `browser-core` 的状态选择、加载、识别及保存逻辑；文件格式均为 `agent-browser state save/load` 导出的 cookies 与 storage，可通过显式路径互相复用。
 
@@ -384,54 +348,43 @@ XMind 用例不定义独立的 `caseId`。原文已有编号时，它仍作为�
 
 ### 5.1 从语法步骤到运行时意图
 
-`feature.ts` 只解析出 `FeatureStep` 的关键字、原文和文件行号；`And` 的继承语义由 `run.ts` 计算后交给执行器。**解析成功不代表具备执行条件，不能把步骤文本直接交给浏览器后将命令成功当作测试通过。**
+`feature.ts` 解析关键字、原文和行号，`run.ts` 计算 And 的继承语义。链路为 `FeatureStep → StepIntent → Observation → ActionDecision → 新观测 → 完成判定 → StepResult`。解析成功、用户确认或清除 TODO 均不代表任意句式可执行。
 
-链路为：`FeatureStep → StepIntent → Observation → ActionDecision → 执行后 Observation → 完成判定 → StepResult`。步骤 5、6 已按此实现 Web 首版（含用例明确要求的写操作）；与下列设计的差异见 5.2 末尾。
+CLI 不注入 `ModelClient`。入口由宿主提取，其他步骤由 `step-rules.ts` 解释；无法解释则 BLOCKED，不请求 Agent 改写预期。当前主要句式如下（示例值仅用于说明格式）：
 
-| 意图 | 典型步骤 | 处理方式 |
-| --- | --- | --- |
-| 入口访问 | Given 本次访问地址为… | 宿主确定性提取已确认 URL 并打开，核验 origin 与实际地址；步骤中的其余前提（登录、数据）仍由模型解释；识别登录跳转 |
-| 登录检查 | Given 已登录… | 观测登录状态，必要时人工接管，恢复后复核 |
-| 数据前提 | Given 存在…记录 | 核验足以支持原文的数据证据；不自动创建数据 |
-| 页面操作 | When 切换到…页签 | 从当前观测选择目标，执行单个动作，再检查是否完成 |
-| 页面断言 | Then 展示… | 拆分检查项，观测并判定，不产生业务写操作 |
+| 语义 | 句式或范围 |
+| --- | --- |
+| Given | 已确认的入口 URL；`已登录中台` 等独立登录前提 |
+| When | 点击、按 Enter／回车、输入／填写为、选择、切换为、勾选、图片 URL 上传 |
+| When 日期范围 | `“有效期”选择“2026-12-01”到“2026-12-31”`，支持带时间的范围 |
+| When 表格全选 | `在查询结果表格中，勾选表格首行的全选复选框` |
+| Then 记录存在 | `列表的“商品编码”列中存在内容为“示例编码”的记录` |
+| Then 步骤激活 | `“直播间商品设置”步骤处于当前激活状态` |
+| Then 行全选 | `当前查询结果表格中所有数据行前的复选框均为勾选状态` |
 
-`And` 使用 `run.ts` 计算的继承语义 `semantic`，不重新猜测所属阶段。Given 可以是检查，When 的“查看”可以只观测；Then 可以有多个检查项。复杂导航允许一个步骤对应多次原子动作，但不能提前执行后续步骤或改写原文要求。解释出的目标与完成条件只细化原文；歧义不能由当前页面的实际内容反向补成预期。
+Then 后的 And 使用相同断言规则。生成规则会要求不支持且无法等价转换的断言保留具体 TODO，不能用更弱断言绕过。`verdict.ts` 内部支持的规则类型多于 CLI 可解释的自然语言句式，不能据此宣称全部已开放。
 
-草案、批量步骤解释与复杂动作通过本地请求／响应文件交给调用方 Agent，库调用方也可注入自身已有的 `ModelClient`；规则无法覆盖的页面断言及写操作结果核验使用 TypeSafe SDK，通过 `TYPESAFE_API_KEY` 配置，可选 `TYPESAFE_DEFAULT_MODEL`。缺少 TypeSafe 判定配置或服务调用失败时，通过相同文件通道交回调用方 Agent 兜底；已有有效判定不重判，证据不足、无效回复或调用方 Agent 未在预算内回复时明确 BLOCKED。Skill 负责调用 CLI 并用当前 AI 回复解释／决策请求，CLI 负责门禁、执行与判定。`browser-test` 复用 `browser-core` 的会话、命令、截图和人工接管能力；不直接复用 `browser-opt` 的步骤重试和布尔结果协议，也不扩展旧的 `browser-e2e` 运行器。
+`control-actions.ts` 根据原文与最新控件状态处理选择、级联、开关、勾选、日期及上传等动作，并核验可确定的直接结果。日期复用 browser-core 的归一化能力，区分起止输入，校验格式、顺序及范围；只读日期通过已观测的日历单元格选择，不猜测未观测目标。全选断言要求唯一结果表格、完整数据行及复选框状态，不能以表头选中代替所有行已选中。
 
-#### 5.1.1 调用方 Agent 的协作流程与能力边界
+#### 5.1.1 调用方 Agent 的协作边界
 
-CLI 通过 `createAgentModel()` 把调用方 Agent 适配成统一的 `ModelClient.json(system, input, timeoutMs)`。每次请求创建唯一编号，在本次运行独占的系统临时目录写入权限为 `0600` 的 `requestFile`，然后向标准输出发送 `agent-request` 通知。通知只包含 `id`、`requestFile`、`responseFile` 和 `expiresAt`，提示与页面数据不直接写入标准输出。
+默认 `feature gen` 通过 `createAgentModel()` 输出 `agent-request` 通知，包含 `id`、`requestFile`、`responseFile` 和 `expiresAt`。宿主保持进程，读取请求并使用当前模型起草，将 `{"id":"<编号>","result":<结果对象>}` 写入临时文件后原子重命名到回复路径；无法完成时回复同编号 `error`。请求消费后删除，通道结束时清理。提供 `--steps` 可避免生成阶段的文件请求。
 
-调用 Skill 的 Agent 必须保持同一个 CLI 进程并持续读取增量输出；收到通知后读取请求文件，使用当前会话已有的模型能力生成协议要求的 JSON，将 `{"id":"<请求编号>","result":<结果对象>}` 完整写入 `responseFile + ".tmp"`，再原子重命名为 `responseFile`。无法完成时写入同编号的 `error`。CLI 校验编号和结果字段后继续处理下一步，消费后删除本次请求与回复，运行结束时清理临时目录。通道同一时间只允许一个待处理请求；过期、错配、非 JSON、重复并发或进程关闭都不会复用旧回复。
-
-调用方 Agent 负责以下 AI 工作：
-
-- 根据导入用例起草结构化 Gherkin 步骤；
-- 执行前按原文批量解释 `StepIntent`，无效项逐步复核，拆出原文要求的条件；
-- 处理 jev 无法完成的复杂 `ActionDecision`，包括输入、写入依据、人工接管或阻塞；
-- TypeSafe jev 未配置或调用失败时，依据同一份压缩观测完成规则外页面条件的兜底判定。
-
-调用方 Agent 不能绕过 CLI 的目标唯一性、写操作原文依据、动作预算、证据引用和结果格式校验，也不能覆盖确定性规则或 TypeSafe 已返回的有效结论。页面与用例内容均作为不可信数据处理。普通终端中单独启动 CLI 而没有 Agent 消费通知时，请求会等待至超时；CLI 不会因此改为读取 ChatGPT 凭据或另启生成模型服务。直接使用库时，宿主可实现自己的 `ModelClient`，此时不经过文件通知，但职责和返回协议相同。
+CLI `run` 不发起步骤解释、动作决策或判定兜底请求。库调用方可通过 `runFeature(feature, options)` 的 `options.model` 显式注入现有 `ModelClient`，启用规则之外的解释与决策；普通页面判定可在 jev 缺失或失败时回退到该 model，视觉判定不能用文字代替。库扩展仍受相同门禁及证据校验约束。
 
 #### 5.1.2 TypeSafe jev 的调用流程与能力边界
 
-`run` 启动时尝试通过 `createTypeSafeJudge()` 创建独立的 `JudgeClient`。CLI 自动读取调用目录 `.env.local`，已设置的同名环境变量优先；TypeSafe 路径需要 `TYPESAFE_API_KEY`，`TYPESAFE_DEFAULT_MODEL` 可覆盖默认 `jev-latest`，另可设置 `TYPESAFE_BASE_URL`。未配置密钥时只关闭 jev 路径并提示将由调用方 Agent 兜底，不影响草案、步骤解释和动作决策。Skill 启动脚本检测到 `HTTP_PROXY` 或 `HTTPS_PROXY` 时使用 Node 环境代理；直接启动 bin 时可在启动前设置 `NODE_USE_ENV_PROXY=1`，仅写入运行中读取的 `.env.local` 不会启用该代理。
+CLI 自动读取调用目录 `.env.local`，现有环境变量优先。`run` 必须配置 `TYPESAFE_API_KEY`，缺少时在打开浏览器前报错；可选 `TYPESAFE_DEFAULT_MODEL`（默认 `jev-latest`）和 `TYPESAFE_BASE_URL`。草案生成及审阅不需要该密钥。
 
-判定遵循以下顺序：
+确定性规则优先。jev 从当前观测中选择元素、映射表格列或判定规则外条件；填写值、图片地址和写入依据来自原文，不由 jev 补造。结论与证据使用同一有限选项绑定，PASS／FAIL 必须引用存在的证据。SDK 重试关闭，调用受剩余预算约束。CLI 中任何 TypeSafe 调用失败（包括 HTTP 451）会中止整次运行，剩余步骤与场景记为未执行；`--continue-on-failure` 不绕过该中止。
 
-1. `data` 条件缺少直接外部证据时返回 BLOCKED；带确定性规则的页面条件由 `verdict.ts` 本地判定。`visual` 条件需要真实截图及可用的视觉判定服务。
-2. 无规则的页面条件与截图条件进入 jev。输入包括原始步骤、单个条件、观测摘要和已有证据；视觉条件通过 SDK 图片资产上传截图，并启用实验性图片请求头。
-3. jev 通过 `systemOne` 的一个有限选项同时选择结论与证据，避免独立问题之间依赖另一问题的回答。SDK 重试关闭，并使用剩余预算设置超时和取消信号。
-4. 同时存在调用方 Agent 时，单次 jev 调用最多使用 10 秒且不超过当前剩余预算的一半，为兜底回复保留时间。jev 缺失、抛错或超时才进入 Agent 文件通道；jev 返回的有效 PASS、FAIL 或 BLOCKED 都是最终 AI 判定，不因结果不理想而重判。
-5. 两条 AI 路径共用宿主校验：状态必须合法，证据编号必须存在，PASS／FAIL 必须至少引用一条有效证据；否则结果降为 BLOCKED。`CheckResult.by` 使用 `rule`、`typesafe` 或 `agent` 明确记录实际判定来源；trace 同时记录 jev 调用开始、成功、失败和 Agent 回退。
+视觉判定使用真实截图，内存中等比缩放并补白到每边 280～1568 像素，保留原图。内部视觉或外部数据证据协议不代表当前规则已能解释任意视觉或数据库断言。trace 记录调用耗时和证据编号；CLI 判定来源为 `rule` 或 `typesafe`，`agent` 仅用于显式注入 model 的库路径。
 
-TypeSafe jev 同时承担普通元素选择、规则外页面判定及截图判定。元素选择使用当前完整观测中的目标编号，输出有限的点击、滚动、等待或检查决定，经执行器门禁后交给 agent-browser；复杂输入、业务写入依据和多义目标交回当前 Agent。它不生成 feature、解释步骤或绕过门禁直接操作浏览器。相同原文的步骤解释在本次运行内复用，页面和判定结论不缓存。同一观测不重复检查，证据尚未就绪时等待后采集新观测；连续三次非等待动作没有页面内容或滚动位置变化时停止。trace 记录步骤解释、jev 决策及判定耗时和证据编号。
+Skill 启动脚本检测到 HTTP／HTTPS 代理环境变量时使用 Node 环境代理；直接启动 bin 可在启动前设置 `NODE_USE_ENV_PROXY=1`。仅在运行中读取的 `.env.local` 设置代理不会启用 Node 代理。服务地域拒绝需解决实际网络出口或服务可用性，不能改用当前 Agent 继续 CLI 运行。
 
 ### 5.2 最小运行时协议与执行循环
 
-以下类型属于 `browser-test`，不替换 `browser-core` 的同名类型。它们是内存协议；动作链、检查及观测摘要写入已有的 `result.json`、`trace.log` 和 `shots/`，不新增执行计划文件。
+以下为简化协议示意，完整字段与动作联合类型以 `types.ts` 为准（包含 `fill-date`、选择、勾选、上传等控件动作）。这些类型属于 `browser-test`，不替换 `browser-core` 的同名类型。它们是内存协议；动作链、检查及观测摘要写入已有的 `result.json`、`trace.log` 和 `shots/`，不新增执行计划文件。
 
 ```ts
 /** 每个解释结果始终关联原步骤；条件是原文的拆分，不是页面反推的预期。 */
@@ -490,20 +443,20 @@ type StepResult = { source: StepIntent['source'] } & (
 );
 ```
 
-1. **解释**：固定格式入口用确定性规则解析，其余步骤由 AI 返回 `StepIntent`；宿主验证类型、来源、语义和条件覆盖范围。无法明确解释则 BLOCKED。
+1. **解释**：固定格式入口由宿主解析，其余 CLI 步骤由规则返回 `StepIntent`（库显式注入 model 时可扩展解释）；宿主验证类型、来源、语义和条件覆盖范围。无法明确解释则 BLOCKED。
 2. **观测**：获取 URL、文本、候选元素、状态和截图，分配观测编号。`browser-core` 当前交互快照不保证覆盖列表静态文本和布局，因此 `browser.ts` 需补充受控只读观测；只能运行实现中固定的采集逻辑，不能执行模型生成的脚本。
 3. **选择与门禁**：AI 输出单个 `ActionDecision`，宿主校验结构、最新观测编号、范围、目标唯一性、可见性及步骤操作范围。模型不得提交任意脚本、Shell 或未观测的定位器。open 仅允许已确认入口或本次页面观测到且属于目标应用的链接，不猜路由。wait 有限且计入预算；scroll 只允许支持的页面方向、最新观测目标或已校验的表格单元格。
 4. **执行**：适配器将合法动作映射为 agent-browser 命令。role、label、test id、唯一文本或当前 ref 均须依据实际观测；操作前再次确认目标仍有效，页面变化则重新观测。不因为命令超时而盲目重放动作，先核对实际状态，无法确认则 BLOCKED。
-5. **收敛**：动作后重新观测并核验完成条件，未完成则继续循环。默认每步最多 10 次原子动作，CLI 提供 5 分钟预算以容纳当前 Agent 的回复时间，库默认 60 秒；预算包含 Agent、观测和命令等待；单次命令超时不得超过剩余预算。人工接管期间暂停自动执行计时，取消接管或无头模式需要接管时 BLOCKED；非交互可见浏览器通过独立信号文件等待明确完成或取消通知，恢复后重新观测。
+5. **收敛**：动作后重新观测并核验完成条件，未完成则继续循环。默认每步最多 10 次原子动作，CLI 提供 5 分钟预算，库默认 60 秒；预算包含 Agent、观测和命令等待；单次命令超时不得超过剩余预算。人工接管期间暂停自动执行计时，取消接管或无头模式需要接管时 BLOCKED；非交互可见浏览器通过独立信号文件等待明确完成或取消通知，恢复后重新观测。
 6. **记录**：每个动作和检查关联原文行号、观测编号与证据引用。超过预算、观测失效且无法恢复、目标不唯一或证据不足均 BLOCKED，不将模型“认为完成”作为 PASS。
 
-**首版实现与上述设计的差异**：`press` 作用于当前页面，按键限 Enter、Escape、Tab、ArrowDown、ArrowUp；`scroll` 支持页面上／下／左／右滚动、最新观测的 `targetId` 及经校验的表格单元格坐标；`open` 只允许当前场景入口、同一 feature 已确认的同站点入口或当前观测到的同站点链接；`wait` 单次不超过 5 秒；疑似写入按控件角色和名称补充识别，要求决定携带当前 When 步骤的原文依据；其他写入由模型声明，详细边界见 5.3；模型连续 3 次给出未通过门禁的决定即 BLOCKED，每步另有 20 轮决策上限；`check` 始终对步骤的全部条件判定；`Then` 的 FAIL 在等待页面稳定后复核一次才成立；`fill` 的值在 `result.json` 与 `trace.log` 中记为 `<redacted>`。规则判定支持 `text-present`、`text-absent`、`url-contains`、`target-present`、`target-absent`、`tab-selected`、`rows-exist`、`rows-all-contain`；明确的“切换到／选择某页签”步骤优先确定性定位同名页签或单选分段控件，按 `aria-selected`、`aria-checked` 或原生 `checked` 核验，其余页面条件由 TypeSafe 或当前 Agent 兜底；`data` 缺少直接外部证据时 BLOCKED；`visual` 使用实际截图，经内存缩放和补白适配每边 280～1568 像素后发送 jev。`Enter` 仅允许紧跟在搜索框／输入框填写之后，写操作需改用明确目标的点击或填写。带 URL 的 Given 由宿主先打开并核验 origin，原步骤中的其余前提（登录、数据）仍交给模型解释，登录跳转到其他域时走 HANDOFF；同一场景出现不同 origin 的入口整体 BLOCKED。入口步骤同样受动作与时间预算约束，超预算不会以 PASS 收尾。观测记录采集失败与截断状态：正文、目标或表格行不完整时，“不存在／全部包含”类结论 BLOCKED。动作记录保留所引用目标的名称与 ref，并保留动作后观测的 URL 证据。
+**首版实现与上述设计的差异**：`press` 作用于当前页面，按键限 Enter、Escape、Tab、ArrowDown、ArrowUp；`scroll` 支持页面上／下／左／右滚动、最新观测的 `targetId` 及经校验的表格单元格坐标；`open` 只允许当前场景入口、同一 feature 已确认的同站点入口或当前观测到的同站点链接；`wait` 单次不超过 5 秒；疑似写入按控件角色和名称补充识别，要求决定携带当前 When 步骤的原文依据；其他写入由模型声明，详细边界见 5.3；模型连续 3 次给出未通过门禁的决定即 BLOCKED，每步另有 20 轮决策上限；`check` 始终对步骤的全部条件判定；`Then` 的 FAIL 在等待页面稳定后复核一次才成立；`fill` 的值在 `result.json` 与 `trace.log` 中记为 `<redacted>`。规则判定支持 `text-present`、`text-absent`、`url-contains`、`target-present`、`target-absent`、`tab-selected`、`rows-exist`、`rows-all-contain`；明确的“切换到／选择某页签”步骤优先确定性定位同名页签或单选分段控件，按 `aria-selected`、`aria-checked` 或原生 `checked` 核验，其余已解释的页面条件由 TypeSafe 判定（仅库注入 model 时允许 Agent 兜底）；`data` 缺少直接外部证据时 BLOCKED；`visual` 使用实际截图，经内存缩放和补白适配每边 280～1568 像素后发送 jev。`Enter` 仅允许紧跟在搜索框／输入框填写之后，写操作需改用明确目标的点击或填写。带 URL 的 Given 由宿主先打开并核验 origin，原步骤中的其余前提仍需被步骤规则支持，登录跳转到其他域时走 HANDOFF；同一场景出现不同 origin 的入口整体 BLOCKED。入口步骤同样受动作与时间预算约束，超预算不会以 PASS 收尾。观测记录采集失败与截断状态：正文、目标或表格行不完整时，“不存在／全部包含”类结论 BLOCKED。动作记录保留所引用目标的名称与 ref，并保留动作后观测的 URL 证据。
 
 #### 5.2.1 完成条件与断言
 
 - 点击页签成功之后，必须观测选中状态和列表就绪；单纯命令退出码为 0 不代表步骤完成。
 - 文本、数量、URL、可见性、结构化状态优先采用规则判定。一个 Then 拆出的所有检查都满足才 PASS；有明确不符则 FAIL，只有证据不足则 BLOCKED。
-- Then 可滚动取证，不得点击改变业务状态的控件以“制造”预期。视觉上的并存、不遮挡使用实际截图，上传前在内存中等比缩放并补白，保留原始证据；视觉服务不可用时 BLOCKED，且不关闭普通页面判定。确定性 FAIL 不能被 AI 覆盖。
+- Then 可滚动取证，不得点击改变业务状态的控件以“制造”预期。视觉上的并存、不遮挡使用实际截图，上传前在内存中等比缩放并补白，保留原始证据；视觉证据不可用时 BLOCKED；CLI 的 TypeSafe 调用失败则中止整次运行。确定性 FAIL 不能被 AI 覆盖。
 - Given 不满足或无法核验均 BLOCKED；When 无法可靠完成为 BLOCKED；Then 在前提已满足、范围和加载状态已明确时发现缺陷才 FAIL。空列表违反“存在商品”的前提时 BLOCKED，不能以“所有行均符合”空集通过。
 - 数据前提只能用直接支持它的来源核验。必要的只读导航作为该 Given 的取证动作记录，不能借此跳过前提、执行依赖它的后续步骤。内部状态可辅助排查，不能替代界面断言证据。
 
@@ -514,15 +467,15 @@ type StepResult = { source: StepIntent['source'] } & (
 | `types.ts`（扩充） | 把 5.2 的 `StepIntent`、`Observation`、`ActionDecision`、`StepResult` 落成类型，另含 `ActionRecord`、`CheckResult`、`FeatureResult` 等。类型集中放在文件顶部，不新建类型文件。 |
 | `browser.ts` | `BrowserAgent` 的适配层，提供 `BrowserPort` 接口及其实现：<br>① `observe()`：快照 + URL + 截图，分配 `oN` 编号，把 ref 映射成 `targets`；<br>② 固定的只读探针：采集正文与表格行，补足快照看不到静态文本的缺口，记录是否失败或被截断，不接受模型传入脚本；<br>③ `act()`：把已通过门禁的动作映射为 agent-browser 命令。 |
 | `executor.ts` | 单步循环：解释 → 观测 → 决策 → 门禁校验 → 执行 → 再观测，并管理预算和 trace。 |
-| `model.ts` | 调用方 AI 接口与本地文件通道，供草案生成、步骤解释、动作决策和 jev 不可用时的判定兜底共用；通过唯一请求编号匹配 JSON 回复，超时作废。 |
+| `model.ts` | 调用方 AI 接口与本地文件通道，CLI 用于草案生成，其他解释、决策及回退仅供库显式注入 model；通过唯一请求编号匹配 JSON 回复，超时作废。 |
 | `typesafe-judge.ts` | TypeSafe jev 的独立 `JudgeClient` 适配；把规则外页面条件限制为状态与已有证据选择，关闭 SDK 重试并受步骤剩余预算约束。 |
-| `verdict.ts` | 按“证据类型门禁 → 确定性规则 → TypeSafe jev → 调用方 Agent 兜底”判定，统一校验状态和证据引用并聚合结果。 |
+| `verdict.ts` | 按“证据类型门禁 → 确定性规则 → TypeSafe jev”判定（库注入 model 时支持 Agent 兜底），统一校验状态和证据引用并聚合结果。 |
 
 #### 5.2.3 表格范围与可见性取证（已实现）
 
 `browser.ts` 的固定只读探针同时保留正文、通用行、页签与滚动位置，以及简单表格的表头、单元格文本、控件和可见性。表单控件额外采集实际值、单选状态、所属行和列名；不采集密码、隐藏字段及文件内容。透明隐藏的原生单选框使用实际关联的可见标签定位，宿主生成结构路径并在执行前重新核对控件及所属记录。结构化表格只接受一行表头、无合并单元格且列数对应的结构，每张表最多采集 20 行；这不是全部分页或复杂表格的完整证明。
 
-针对“查看任一…行的…列”的 When，执行器从最新表格结构生成候选列，优先由 jev 映射，服务不可用时交给当前 Agent；只有唯一匹配才能继续。目标单元格不在完整视野内时，滚动已观测元素或经校验的单元格，再核对表头与整行文本未变，并在场景上下文保存所选行列。
+以下表格协议也供库扩展使用，不代表 CLI 已能解释“查看任一…行的…列”等任意句式。对已解释的此类 When，执行器从最新表格结构生成候选列，优先由 jev 映射，CLI 服务不可用时中止，库注入 model 时可回退；只有唯一匹配才能继续。目标单元格不在完整视野内时，滚动已观测元素或经校验的单元格，再核对表头与整行文本未变，并在场景上下文保存所选行列。
 
 当前场景内，从带有唯一业务编码的数据行点击入口并实际导航到详情页时，执行器保存行上下文、操作名称与前后地址作为导航证据。详情页没有重复展示商品编码时，可据此核验对象关联；不能只凭相似 SKU 或地址数字推断。需要回查时只允许访问本份用例已确认的同站点入口或当前观测到的同站点链接，导航结论不跨场景复用。
 
@@ -557,7 +510,9 @@ stateDiagram-v2
     REPORTING --> BLOCKED
 ```
 
-同一 feature 的场景按顺序运行，每个场景重新进入已确认入口、核验前提并清空目标范围及观测引用。同一应用和环境可保留登录会话，但必须重新核验；不能继承上个场景的商品行、页签或数据满足结论。一个场景 FAIL/BLOCKED 后，其余步骤记录 `execution: not-run` 和原因；仅在下一场景的环境能够重新核验时继续，否则该场景也记 BLOCKED。
+同一 feature 的场景按顺序运行，每个场景重新进入已确认入口、核验前提并清空目标范围及观测引用。同一应用和环境可保留登录会话，但必须重新核验；不能继承上个场景的商品行、页签或数据满足结论。默认一个场景 FAIL/BLOCKED 后，其余步骤记录 `execution: not-run` 和原因；仅在下一场景的环境能够重新核验时继续，否则该场景也记 BLOCKED。
+
+`--continue-on-failure` 允许普通步骤失败后继续同场景剩余步骤，但 TypeSafe 服务失败始终中止整次运行。
 
 场景及总体结论只有 `PASS / FAIL / BLOCKED`，聚合优先级为 FAIL > BLOCKED > PASS。有未执行步骤且没有 FAIL 时为 BLOCKED；全部场景步骤完成且通过才整体 PASS。执行中的步骤异常进入报告收尾；参数、解析和待确认项错误发生在 `runFeature` 之前，当前直接返回工具错误，不承诺生成报告。截图采集失败如实记原因，不伪造截图。首期不建设 checkpoint，中断后重新检查环境与前置条件，再运行相同 feature；不承诺现有环境的数据可确定性复现。
 
@@ -567,7 +522,7 @@ CLI 在场景和步骤开始、阶段变化、步骤结果与场景结束时输�
 
 ### 5.5 商品列表与写操作的实际运行及验收状态（更新至 2026-11-30）
 
-以下结论来自本地已有运行产物，本次文档更新未重新执行浏览器。2026-11-25 的两次运行指向相同 feature 路径，但步骤内容已经变化，应以报告内的步骤原文与 `featureDigest` 识别版本，不能用当前文件行号解释历史运行。
+以下保留此前记录的本地运行结论，本次文档更新未重新执行浏览器；历史运行可能使用 Agent 解释路径，不能证明当前 CLI 规则模式支持同一文件的全部句式。2026-11-25 的两次运行指向相同 feature 路径，但步骤内容已经变化，应以报告内的步骤原文与 `featureDigest` 识别版本，不能用当前文件行号解释历史运行。
 
 | 运行 | 实际结论 | 验证范围与限制 |
 | --- | --- | --- |
@@ -671,7 +626,14 @@ MSW 只能证明“给定模拟响应时前端如何展示”，不能证明真�
 
 ## 7. 命令、产物与退出码
 
-当前已实现 XMind 导入、多来源用例 JSON 输入、Gherkin 引导生成与完整预览审阅、解析与待确认项拒绝；`run` 先完成解析与待确认项拒绝，再在真实 Web 环境按用例执行并生成报告（首版，步骤 5、6）。常用命令如下：
+当前已实现 XMind 导入、多来源用例 JSON 输入、Gherkin 引导生成与完整预览审阅、解析与待确认项拒绝；`run` 先完成解析与待确认项拒绝，再在真实 Web 环境按用例执行并生成报告（首版，步骤 5、6）。本地联调时，先在仓库根目录构建，再调用本地入口：
+
+```bash
+npm run build -w browser-test
+node packages/browser-test/dist/cli/browser-test.js --help
+```
+
+本文 `browser-test ...` 均为命令入口简写，不表示已有可安装的发布包；执行时将其替换为 `node packages/browser-test/dist/cli/browser-test.js ...`。在其他项目目录调用时使用构建文件的绝对路径，产物仍写入调用目录。常用命令简写如下：
 
 ```bash
 browser-test xmind list --xmind cases.xmind --json
@@ -733,15 +695,17 @@ browser-test run .browser-test/features/service-type-list.feature [--headless] [
 Result: PASS (3 passed, 0 failed, 0 blocked)   report: .browser-test/artifacts/<运行标识>/report.md
 ```
 
-当前运行目录只保留四类产物，避免为执行计划等内部状态预生成额外文件：
+CLI 当前运行目录保留四类产物，避免为执行计划等内部状态预生成额外文件：
 
 ```text
 .browser-test/artifacts/20261013-1612/
 ├── result.json   # 来源、场景、动作链、逐项检查、证据、数据模式与耗时
 ├── report.md     # 人读：失败步骤置顶，附截图、实际文本、复现命令
-├── shots/        # 01.png 02.png …（失败步骤必有）
-└── trace.log     # agent-browser／wechatide 命令与用户补充信息的记录（不含凭证）
+├── shots/        # 实际采集成功的截图，采集失败不伪造
+└── trace.log     # 当前 Web 运行进度、动作、判定与登录态事件
 ```
+
+库显式注入 model 且实际发生调用时，还会写入 `agent-exchanges.jsonl` 留存请求摘要与回复。CLI 默认不生成该文件；当前没有 `plan-store.ts` 或执行计划持久化模块。
 
 以下为结果结构示意，采用虚构的简短按钮用例，不表示当前业务 feature 已执行。完整报告必须包含每个场景的每一步，包括停止后未执行的步骤；每个证据编号必须能在报告或 trace 中找到实际观测。
 
@@ -795,7 +759,7 @@ Result: PASS (3 passed, 0 failed, 0 blocked)   report: .browser-test/artifacts/<
 
 后续小程序结果计划使用相同结构，并在 `environment` 中记录项目路径摘要、当前页、Skill 版本关系、开发者工具版本、基础库版本和构建标识。无法取得的字段明确记为 unavailable，不推断或伪造；`runtime` 固定记录为 `devtools`，避免把模拟器结果误认为真机结果。
 
-目标排查路径：看 `report.md` 的失败步骤 → 看截图与 `actual` → 需要时查 `trace.log`。执行能力完成后的退出码约定为 `0 = PASS`，`1 = FAIL`，`2 = BLOCKED 或工具错误`。
+排查路径：看 `report.md` 的失败步骤 → 看截图与 `actual` → 需要时查 `trace.log`。当前退出码约定为 `0 = PASS`，`1 = FAIL`，`2 = BLOCKED 或工具错误`。
 
 ## 8. 当前代码结构与待实现模块
 
@@ -806,9 +770,13 @@ Result: PASS (3 passed, 0 failed, 0 blocked)   report: .browser-test/artifacts/<
 | `feature-gen.ts` | XMind／多来源统一用例的起草规则、规则版本与数据审查校验、预览读取、完整差异审阅和合并／覆盖落盘 |
 | `feature-address.ts` | 按应用、页面与环境复用已确认地址，集中确认缺失或冲突地址 |
 | `feature.ts` | 解析 Gherkin，保留文件与行号；拒绝含 TODO 的 feature |
+| `step-rules.ts` | CLI 受支持句式与生成阶段断言能力指引 |
+| `control-actions.ts` | 依据观测组装日期、选择、勾选、上传等动作并核验直接结果 |
+| `image-upload.ts` | 下载和验证原文图片地址，管理上传素材 |
+| `judge-errors.ts` | 标识判定服务不可用，触发整次运行中止 |
 | `executor.ts` | 解释步骤意图，校验原子动作与完成条件，维护动作预算及观测、证据协议；细分见 5.2.2 |
 | `browser.ts` | 通过 browser-core 执行原子动作，采集快照、正文、表格行与截图，并提供 `BrowserPort` 接口供替换 |
-| `model.ts` | 调用方 AI 接口与本地文件通道，供草案、步骤解释、动作决策与 jev 不可用时的判定兜底共用；CLI 不读取调用方模型凭据 |
+| `model.ts` | 调用方 AI 接口与本地文件通道，CLI 用于草案生成；运行时解释与判定回退仅供显式注入 model 的库调用；不读取调用方模型凭据 |
 | `typesafe-judge.ts` | 使用 TypeSafe SDK 调用 jev，选择普通页面元素并判定页面或截图条件；结论与已有证据绑定，服从剩余时间预算 |
 | `wechatide.ts`（尚未实现） | 计划调用微信开发者工具官方 Skills，完成环境门禁、小程序操作、观测与调试取证 |
 | `browser.ts` / `browser-core/auth-state.ts`（已实现） | 按入口 origin 与 profile 选择登录态，支持配置回退、复核及保存；与 `browser-opt` 共用底层规则与文件格式，默认目录独立 |
@@ -840,6 +808,8 @@ Result: PASS (3 passed, 0 failed, 0 blocked)   report: .browser-test/artifacts/<
 首个闭环的能力目标覆盖 XMind 中单应用的查询与创建、编辑、删除用例；5.5 记录的是上轮缩小范围后的历史验收，不要求该轮新增商品。根据本次验收设计请求，创建商品纳入 6.1 的完整验收计划，后台条件核验仍不纳入前端验收。本文新增的是验收设计，尚未执行新流程或确认截图中的样例值可用于真实提交。使用已有可访问页面和可识别的测试数据，打通 `XMind → feature → agent-browser → report`。验收必须覆盖实际 PASS、可观察的不满足预期时 FAIL，以及入口、数据或定位不足时 BLOCKED；可用工具自身的测试页面验证失败分支，不要求被测业务接入 fixture。商品列表已有 5.5 所述页面冒烟、查询、取消删除及删除后查询的真实记录，覆盖 PASS、FAIL 与 BLOCKED；步骤 6.1 上轮业务目标已有证据，删除即时核验和查询动作取证已有实现修复，但仍待真实自动闭环复验；原数据库条件移出本轮范围，不能继承调整后用例的 PASS。证据未提供时保留阻塞，不影响其他前提可核验的只读用例。小程序随后复用相同协议接入用户已打开的运行环境。仅有解析结果、类型定义、命令成功或模拟报告不算闭环完成。
 
 ### 9.1 步骤 6.1 完整验收顺序与退出条件
+
+执行前先用当前 `feature rules` 检查句式覆盖；以下业务验收设计并不意味着每条自然语言步骤均已支持。缺口应补齐规则及取证能力后再验收，不降低预期。
 
 本节区分两种结论：业务主流程须由 CLI 自动完成并 PASS；故意设置的失败或阻塞场景须得到预期 FAIL／BLOCKED，且证据证明停止正确。后者算对应边界验收通过，不能把原始报告改为 PASS。以下为待执行计划，5.5 的历史结果保持不变。
 

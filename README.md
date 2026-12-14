@@ -1,7 +1,7 @@
 # browser-automated
 
 > [!IMPORTANT]
-> `browser-test` 仍处于分步实现阶段：当前主线为从 XMind 或需求、截图与数据资料开始的无配置流程，项目预设代码已移除；已支持无配置 XMind 导入、引导生成、Gherkin 解析，以及单应用 Web 用例执行（`browser-test run`，首版）；小程序执行尚未实现。`browser-e2e` **尚未实现**，请勿安装、调用或用于生产流程。
+> `browser-test` **开发中，尚未发布 npm 包**，仅支持仓库本地构建与联调，完整业务验收尚未完成：当前主线为从 XMind 或需求、截图与数据资料开始的无配置流程，项目预设代码已移除；已支持无配置 XMind 导入、引导生成、Gherkin 解析，以及单应用 Web 用例执行（`browser-test run`，首版）；小程序执行尚未实现。`browser-e2e` **尚未实现**，请勿安装、调用或用于生产流程。
 
 `browser-automated` 当前主要维护 `browser-opt`：一个面向真实 Chrome 的自然语言浏览器操作工具。它可以立即执行一次操作，也可以保存和复用项目级 Workflow，并为每次运行产出截图、页面快照、日志和 PASS/FAIL 报告。
 
@@ -13,27 +13,38 @@
 | --- | --- | --- | --- |
 | `browser-opt` | ✅ 可用 | 是 | 执行自然语言浏览器流程，保存 Workflow 和运行证据 |
 | `browser-core` | 🔒 内部模块 | 否 | 为上层工具提供浏览器连接、session 和 handoff 能力，不独立发布 |
-| `browser-test` | 🧩 设计中 | 否 | 面向 Web 与微信小程序的 Gherkin 用例驱动测试工具 |
+| `browser-test` | 🧩 开发中，尚未发布 | 仅限本地构建联调 | 多来源生成与审阅 Gherkin，执行单应用 Web 用例并输出证据；小程序待实现 |
 | `browser-e2e` | ⏸️ 已暂停 | 否 | 保留现有规划代码，当前不继续测试生成主线 |
 
-当前需要浏览器自动操作、页面调试或运行证据时，请使用 `browser-opt`。`browser-test` 的实现完成前，不提供可运行的用例测试能力；Playwright 测试生成主线已经暂停。
+当前需要浏览器自动操作、页面调试或运行证据时，请使用 `browser-opt`。`browser-test` 已实现 Gherkin 生成、审阅与 Web 执行首版，目前仅供仓库本地构建联调；Playwright 测试生成主线已经暂停。
 
-## browser-test（设计中）
+## browser-test（开发中，尚未发布）
 
-`browser-test` 是独立 CLI，不扩展 `browser-opt`，也不处理 Workflow 与测试用例的互转。目标是将 XMind 用例或需求与数据资料整理的场景经人工确认转换为可读的 `.feature` 文件，并在 Web 或微信开发者工具模拟器中执行，产出可复现的逐步结论和运行证据。
+`browser-test` 是独立 CLI，不扩展 `browser-opt`，支持通过 `feature gen --workflow` 将已保存的 browser-opt 流程导入生成链路，不回写原流程。目标是将 XMind 用例或需求与数据资料整理的场景经人工确认转换为可读的 `.feature` 文件，并在 Web 或微信开发者工具模拟器中执行，产出可复现的逐步结论和运行证据。
 
 设计以 `.feature` 为唯一执行入口：步骤原文就是断言口径，运行器不会改写或放宽预期。执行时优先使用确定性规则判断；规则无法覆盖时才由 AI 辅助判断；执行入口、登录、用例数据前提或证据不足时结论为 `BLOCKED`。当前使用已有运行环境，数据前提不满足时明确阻塞。
 
-当前阶段接受 XMind、需求文档、截图、粘贴文本及数据资料；非 XMind 材料由 Agent 整理为结构化用例，通过 `feature gen --cases` 生成。不读取业务路由源码，也不要求准备 `project.json`、应用映射或 mock 场景。页面描述保留为自然语言；执行时缺少地址再请求补充，需要登录时人工接管，通过实际页面导航与观测完成测试。先打通 Web 单应用用例闭环，再接入已运行的微信小程序。前置配置等实际使用证明能提高效率后再评估。
+当前阶段接受 XMind、需求文档、截图、粘贴文本及数据资料；非 XMind 材料由 Agent 整理为结构化用例，通过 `feature gen --cases` 生成。不读取业务路由源码，也不要求准备 `project.json`、应用映射或 mock 场景。页面描述保留为自然语言；生成时集中确认缺失地址，执行时缺少入口则 BLOCKED，需要登录时人工接管，通过实际页面导航与观测完成测试。先打通 Web 单应用用例闭环，再接入已运行的微信小程序。前置配置等实际使用证明能提高效率后再评估。
 
-范围与当前实现状态见 [browser-test 包说明](packages/browser-test/README.md)。目前可构建并导入 XMind：
+范围与当前实现状态见 [browser-test 包说明](packages/browser-test/README.md)。以下为仓库根目录下的本地构建与联调示例，不代表已有可安装的发布包：
 
 ```bash
 npm run build -w browser-test
 node packages/browser-test/dist/cli/browser-test.js xmind list --xmind /path/to/cases.xmind
 ```
 
-后续命令、Feature 协议、运行产物、退出码及分步验收标准请见 [browser-test 技术设计文档](docs/browser-test-technical-plan.md)。其中的命令示例代表目标接口，待对应实施步骤完成后才可使用。
+执行前需准备 Node.js 24+、Chrome、兼容的 agent-browser（`>=0.33.1 <0.35.0`），并在调用目录 `.env.local` 或环境变量中设置 `TYPESAFE_API_KEY`：
+
+```bash
+node packages/browser-test/dist/cli/browser-test.js feature rules
+node packages/browser-test/dist/cli/browser-test.js run .browser-test/features/example.feature
+```
+
+草案由调用方 Agent 起草；`run` 使用规则解释步骤，页面元素选择及规则外判定使用 TypeSafe jev，不向当前 Agent 请求兜底。规则未覆盖的句式返回 `BLOCKED`，TypeSafe 调用失败会中止整次运行。当前支持的断言句式包括指定列记录存在、步骤条激活及查询结果表格行全选；合法 Gherkin 不代表任意自然语言均可执行，详见包说明。
+
+运行报告位于 `.browser-test/artifacts/`，登录态位于 `.browser-test/states/`。默认同场景遇到 FAIL／BLOCKED 后停止后续步骤；`--continue-on-failure` 可继续普通失败后的步骤，但不能绕过 TypeSafe 服务失败导致的整次中止。
+
+后续命令、Feature 协议、运行产物、退出码及分步验收标准请见 [browser-test 技术设计文档](docs/browser-test-technical-plan.md)。文档区分当前 CLI 能力与小程序、MSW 等后续设计。
 
 ## browser-opt 特性
 
