@@ -13,7 +13,7 @@ import type { ActionDecision, ActionRecord, AtomicAction, CheckResult, Condition
 import { aggregate, judgeConditions } from './verdict.js';
 import type { JudgeClient } from './typesafe-judge.js';
 import { JudgeUnavailableError } from './judge-errors.js';
-import { optionPosition, requestedRowOf, ruleIntent, scopedClickTargets } from './step-rules.js';
+import { EDIT_KEYS, keyboardStep, optionPosition, PAGE_KEYS, requestedRowOf, ruleIntent, scopedClickTargets } from './step-rules.js';
 
 /** 带继承后语义的步骤，And 的所属阶段由 run 计算，执行器不重新猜测。 */
 export interface SemanticStep extends FeatureStep {
@@ -234,8 +234,9 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
   if (decision.kind === 'blocked') return typeof decision.reasonCode === 'string' && decision.reasonCode ? null : { error: '缺少 reasonCode' };
   if (decision.kind === 'handoff') return typeof decision.message === 'string' && decision.message ? null : { error: '缺少接管说明' };
   if (decision.kind === 'check') {
-    if (intent.semantic === 'When' && /按\s*(?:Enter|回车)|按下\s*(?:Enter|回车)/iu.test(intent.source.original)
-      && !actions.some(item => item.decision.kind === 'act' && item.decision.action.type === 'press' && item.decision.action.key === 'Enter' && !item.outcome.startsWith('error:'))) return { error: '当前步骤明确要求回车，尚无本步成功按键记录' };
+    const keyboard = intent.semantic === 'When' && keyboardStep(intent.source.original);
+    if (keyboard && keyboard.input && !actions.some(item => item.decision.kind === 'act' && item.decision.action.type === 'fill' && !item.outcome.startsWith('error:'))) return { error: '按键前缺少本步输入记录' };
+    if (keyboard && !actions.some(item => item.decision.kind === 'act' && item.decision.action.type === 'press' && item.decision.action.key === keyboard.key && !item.outcome.startsWith('error:'))) return { error: '当前步骤尚无对应的成功按键记录' };
     if (actions.some(item => item.decision.kind === 'act' && item.decision.action.type === 'fill-date')
       && latest.evidence.some(item => item.source === 'date-panels' && item.actual === true)) return { error: '日期面板尚未关闭，不能把临时日期输入视为完成' };
       // 点击门禁：步骤明确写了“点击”，本步却没有成功点击记录时，拒绝直接检查通过。因此旧查询结果不能代替查询操作
@@ -378,17 +379,27 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
       if (action.type === 'fill' && (target.readOnly || !INPUT_ROLES.has(target.role ?? '') || typeof action.value !== 'string' || action.value.length > 200)) return { error: `目标 ${action.targetId} 不是可填写的输入框或值过长` };
       return null;
     }
-    case 'press':
-      if (!['Enter', 'Escape', 'Tab', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(action.key)) return { error: `不支持的按键 ${String(action.key)}` };
+    case 'press': {
+      const keyboard = keyboardStep(intent.source.original);
+      if (!PAGE_KEYS.has(action.key) || (keyboard && keyboard.key !== action.key)) return { error: '按键不支持或与原文不一致' };
+      if (keyboard?.input && !actions.some(item => item.decision.kind === 'act' && item.decision.action.type === 'fill' && !item.outcome.startsWith('error:'))) return { error: '本步要求先输入再按键' };
+      if (action.key === 'Enter' && /提交|发布|删除|支付|保存/u.test(intent.source.original)) return { error: '业务提交仍需点击明确目标，不允许回车隐式提交', fatal: true };
+      if (EDIT_KEYS.has(action.key) || keyboard?.key === 'Enter') {
+        const input = keyboard?.input ? ctx.pendingInput : pendingInput;
+        if (intent.semantic !== 'When' || !keyboard || !input || input.url !== latest.url || latest.capture.probeFailed
+          || latest.targets.filter(item => item.control?.selector === input.selector && item.focused && !item.disabled && !item.readOnly
+            && item.value === input.value && item.role === input.role && (action.key !== 'Enter' || !item.enterSubmitsForm)
+            && (!EDIT_KEYS.has(action.key) || (item.selectionStart != null && item.selectionEnd != null))).length !== 1) {
+          return { error: '按键要求原文明示、输入焦点与内容未变、选区可核验且不隐式提交表单', fatal: true };
+        }
+        return null;
+      }
       if (action.key !== 'Enter') return null;
-      if (/提交|发布|删除|支付|保存/u.test(intent.source.original)) return { error: '业务提交仍需点击明确目标，不允许回车隐式提交', fatal: true };
-      if (/按\s*(?:Enter|回车)|按下\s*(?:Enter|回车)/iu.test(intent.source.original)
-        && [pendingInput, ctx.pendingInput].some(input => input && latest.url === input.url
-          && latest.targets.filter(item => item.focused && !item.disabled && !item.enterSubmitsForm && item.control?.selector === input.selector && item.value === input.value && item.role === input.role).length === 1)) return null;
       // 写入使用有明确目标的动作，避免 Enter 在未知焦点上触发提交；搜索仍可紧跟输入框填写使用。
       if (BUSINESS_WRITE_PATTERN.test(intent.source.original)) return { error: '写操作请点击已观测的明确目标控件，不通过 Enter 提交', fatal: true };
       if (last?.decision.kind === 'act' && last.decision.action.type === 'fill' && ENTER_FILL_ROLES.has(last.target?.role ?? '') && !BUSINESS_WRITE_PATTERN.test(last.target?.name ?? '')) return null;
       return { error: 'Enter 只允许在刚填写搜索框/输入框之后使用，其余情况请点击明确的目标控件' };
+    }
     case 'scroll':
       if ('targetId' in action) {
         const target = latest.targets.find(item => item.id === action.targetId);
@@ -538,7 +549,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
     // 只识别生成器的标准纯入口句式；混合登录或数据前提仍交给当前 Agent 解释。
     const pureEntry = Boolean(entry && /^本次访问地址为\s*["“]https?:\/\/[^"”]+["”]\s*$/u.test(step.text));
     const ruled = pureEntry ? undefined : ruleIntent(step.semantic, step.text);
-    if (!ctx.model && !pureEntry && !ruled) return finish('BLOCKED', '无法按规则解释该步骤，请改写为支持的句式（输入、选择、切换、勾选、图片上传、点击、按 Enter、列表记录或步骤激活状态断言）');
+    if (!ctx.model && !pureEntry && !ruled) return finish('BLOCKED', '无法按规则解释该步骤，请改写为支持的句式（输入、选择、切换、勾选、图片上传、点击、受限按键、页面文本、控件或表格断言）');
     const intentKey = JSON.stringify([step.semantic, step.text, Boolean(entry)]);
     const cachedIntent = ctx.intentCache?.get(intentKey);
     progress('解释当前步骤');
@@ -780,7 +791,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
       checkClickResponse = false;
       // 选择核验受阻后，新观测仍可补全异步选项；同一份已检查的证据不重复规划。
       const controlDecision: ActionDecision | undefined = !lastFeedback || (lastChecked !== latest.id && /选择/u.test(step.text))
-        ? planControlAction(intent, latest, actions, pendingInput) : undefined;
+        ? planControlAction(intent, latest, actions, ctx.pendingInput ?? pendingInput) : undefined;
       if (controlDecision?.kind === 'blocked') ctx.trace(`control blocked ${JSON.stringify({
         reason: controlDecision.reasonCode, capture: latest.capture,
         checkboxes: latest.targets.filter(target => target.role === 'checkbox').map(({ id, name, checked, disabled, visible, tableRow }) => ({ id, name, checked, disabled, visible, tableRow })),
@@ -890,6 +901,31 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
           required: '连续动作未改变页面内容或滚动位置，请依据当前字段、弹窗和滚动容器重新定位；不要重复相同方向的页面滚动或改点无关模块。没有明确目标则停止。',
           unchangedActions: noProgress,
         };
+        if (decision.action.type === 'press' && keyboardStep(step.text)?.key === decision.action.key) {
+          if (outcome.startsWith('error:')) return finish('BLOCKED', '按键命令失败，停止操作');
+          const key = decision.action.key;
+          const focused = latest.targets.find(item => item.focused);
+          const prior = previous.targets.find(item => item.focused);
+          if (['Tab', 'Shift+Tab'].includes(key) && focused?.control && focused.control.selector !== prior?.control?.selector
+            && previous.url === latest.url && !latest.capture.probeFailed && !previous.capture.probeFailed) {
+            checks = [{ conditionId: intent.conditions[0].id, by: 'rule', status: 'PASS', actual: '已确认焦点移入另一控件', evidenceIds: [previous.id + '-targets', latest.id + '-targets'] }];
+            return remaining() > 0 ? finish('PASS', '已核验焦点变化') : finish('BLOCKED', timeoutReason());
+          }
+          if (EDIT_KEYS.has(key)) {
+            const same = prior?.control && focused?.control?.selector === prior.control.selector && previous.url === latest.url;
+            const start = prior?.selectionStart, end = prior?.selectionEnd;
+            if (!same || !focused || prior?.value === undefined || start == null || end == null || latest.capture.probeFailed) return finish('BLOCKED', '无法确认原输入框及选区');
+            const left = start === end && key === 'Backspace' ? Math.max(start - 1, 0) : start;
+            const right = start === end && key === 'Delete' ? end + 1 : end;
+            const expected = prior.value.slice(0, left) + (key === 'Space' ? ' ' : '') + prior.value.slice(right);
+            const changed = key.endsWith('+a') ? focused.selectionStart === 0 && focused.selectionEnd === prior.value.length && focused.value === prior.value
+              : focused.value === expected && expected !== prior.value;
+            if (!changed) return finish('BLOCKED', '无法确认同一输入框的选区或内容变化');
+            checks = [{ conditionId: intent.conditions[0].id, by: 'rule', status: 'PASS', actual: '已确认输入框选区或内容变化', evidenceIds: [previous.id + '-targets', latest.id + '-targets'] }];
+            if (focused?.control && focused.value !== undefined) ctx.pendingInput = { url: latest.url, selector: focused.control.selector, value: focused.value, role: focused.role! };
+            return remaining() > 0 ? finish('PASS', '已核验按键效果') : finish('BLOCKED', timeoutReason());
+          }
+        }
         if (decision.action.type === 'click' && /点击“(?:下一步|继续下一步|进入下一步|next)”/iu.test(step.text) && !outcome.startsWith('error:')) {
           // 仅等待地址、步骤条或过渡按钮变化，不重复触发页面操作。
           const until = Math.min(deadline, Date.now() + 15_000);

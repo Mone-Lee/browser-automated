@@ -1,8 +1,8 @@
 /**
- * 常见步骤句式的确定性解释：输入、选择、切换、勾选、图片上传、登录前提、列表记录和步骤激活状态断言。
+ * 集中解释步骤句式、操作范围与按键意图，供生成、候选筛选和执行门禁共同使用。
  * 条件文字与规则值全部取自步骤原文的引号内容，不由 Agent 临时拼装；规则覆盖不了的句式返回 undefined，
- * 由调用方直接受阻并提示改写，不用模板削弱或改写原文预期。点击与按键没有原文预期，只声明“页面已有对应响应”，
- * 具体是否发生交给 TypeSafe 基于页面证据判定。
+ * 由调用方直接受阻并提示改写，不用模板削弱或改写原文预期。点击与按键只核验当步直接响应，
+ * 后续业务结果由独立断言核验。
  */
 import { normalizeDateInputValue } from '#browser-core/date-option';
 import type { ObservationTarget, StepIntent } from './types.js';
@@ -57,6 +57,21 @@ export function scopedClickTargets(text: string, targets: ObservationTarget[]): 
     && [label, field && field + ' / ' + label].some(name => name && name.replace(/\s+/gu, '') === (item.control?.label ?? item.name).replace(/\s+/gu, '')));
 }
 
+/** 只开放页面导航键及输入框内的受限编辑键，浏览器快捷键和隐式提交不在此处授权。 */
+export function keyboardStep(raw: string): { key: string; input?: string } | undefined {
+  const text = raw.replace(/^(?:When|And)\s+/u, '');
+  const match = /^(?:(.+?(?:输入|填写为?)“[^”]+”)\s*[，,]?\s*(?:并|然后|再)?)?按(?:下)?\s*([A-Za-z+]+|回车|制表|退出|上方向|下方向|左方向|右方向|退格|删除|空格)(?:\s*键)?(?:确认)?$/iu.exec(text);
+  if (!match) return undefined;
+  const aliases: Record<string, string> = { 回车: 'Enter', 制表: 'Tab', 退出: 'Escape', 上方向: 'ArrowUp', 下方向: 'ArrowDown', 左方向: 'ArrowLeft', 右方向: 'ArrowRight', 退格: 'Backspace', 删除: 'Delete', 空格: 'Space', 'ctrl+a': 'Control+a', 'cmd+a': 'Meta+a' };
+  const token = match[2].toLowerCase();
+  const key = Object.hasOwn(aliases, token) ? aliases[token] : [...PAGE_KEYS].find(item => item.toLowerCase() === token);
+  return key ? { key, input: match[1] } : undefined;
+}
+
+// 编辑键只能作用于紧邻操作已核验的输入框，不能对页面或按钮发送。
+export const EDIT_KEYS = new Set(['Control+a', 'Meta+a', 'Backspace', 'Delete', 'Space']);
+export const PAGE_KEYS = new Set(['Enter', 'Escape', 'Tab', 'Shift+Tab', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', ...EDIT_KEYS]);
+
 /** 纯数字仍按业务选项文案处理，只有明确的位置词才按顺序取值。 */
 export function optionPosition(text: string): number | undefined {
   const value = /选择“([^”]+)”$/u.exec(text)?.[1] ?? '';
@@ -94,7 +109,9 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     const rows = /^.*?“([^”]+)”列中存在.*?“([^”]+)”的记录$/u.exec(text);
     return rows ? single('assertion', text, text, { rule: { type: 'rows-exist', column: rows[1], text: rows[2] } }) : undefined;
   }
-  if (/^(?:(?:在|表格第).{1,80}?)?点击/u.test(text) || /^按\s*(?:Enter|回车)/iu.test(text)) {
+  const keyboard = keyboardStep(text);
+  if (keyboard) return single('interaction', text, text + '后，页面、焦点、选区或输入内容发生对应变化');
+  if (/^(?:(?:在|表格第).{1,80}?)?点击/u.test(text)) {
     if (/点击“(?:下一步|继续下一步|进入下一步|next)”/iu.test(text)) return single('interaction', text, '已进入下一步，地址、当前步骤或对应页面内容已切换');
     return single('interaction', text, `${text}后，页面或区域已有对应响应（面板、选项状态或页面内容发生变化）`);
   }
@@ -119,9 +136,9 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
   }
   const mode = /^(.*?)(取消|仅|只)(选择|勾选)(“[^”]+”(?:和“[^”]+”)*)$/u.exec(text);
   if (mode && mode[1]) return single('interaction', text, mode[1] + (mode[2] === '取消' ? '已取消' : '仅') + mode[3] + mode[4]);
-  const fill = new RegExp(`(?:输入|填写为)(${QUOTED})$`, 'u').exec(text);
+  const fill = new RegExp(`(?:输入|填写为?)(${QUOTED})$`, 'u').exec(text);
   if (fill) {
-    const subject = subjectOf(text, /(?:输入|填写为)“[^”]+”$/u);
+    const subject = subjectOf(text, /(?:输入|填写为?)“[^”]+”$/u);
     return subject ? single('interaction', text, `${subject}的输入框已显示${fill[1]}`) : undefined;
   }
   // 路径分隔符两侧的排版空白不改变选项文字或选择顺序。
@@ -142,5 +159,5 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
 
 /** 取步骤原文中“输入/填写为”的引号取值；没有明确取值时返回 undefined，由调用方受阻而不是猜测。 */
 export function fillValueOf(text: string): string | undefined {
-  return /(?:输入|填写为)“([^”]+)”$/u.exec(text.trim())?.[1];
+  return /(?:输入|填写为?)“([^”]+)”$/u.exec(keyboardStep(text)?.input ?? text.trim())?.[1];
 }

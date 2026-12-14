@@ -19,6 +19,7 @@ import { createManagedBrowserSessions } from '#browser-core/managed-session';
 import type { AtomicAction, Observation, ObservationTarget, TableView } from './types.js';
 import { normalizeDateInputValue } from '#browser-core/date-option';
 import { withImageUploadFiles } from './image-upload.js';
+import { EDIT_KEYS, PAGE_KEYS } from './step-rules.js';
 import { findUploadTarget, uploadPreviewIdentities } from './control-actions.js';
 
 export interface BrowserPort {
@@ -306,6 +307,7 @@ const PROBE_SCRIPT = `(() => {
     const virtualOptions = role === 'option' && element.closest('.rc-virtual-list-holder');
     return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, snapshotName, visible: actionable(clickElement), disabled, busy, focused: document.activeElement === element, readOnly: element.readOnly === true, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
       ...(scrollable ? { scroll: { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight }, optionPanel: element.closest('[role="listbox"]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.querySelector('[role="listbox"][id]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.id || undefined } : {}),
+      ...(element.matches('input, textarea') && document.activeElement === element ? { selectionStart: element.selectionStart, selectionEnd: element.selectionEnd } : {}),
       ...(element.matches('input, textarea') ? { enterSubmitsForm: !!element.form && !select && !picker && type !== 'search' && !element.closest('[role="search"]') } : {}),
       ...(dateInput ? { date: { group: selectorOf(picker || element), position: picker ? Array.from(picker.querySelectorAll('input')).indexOf(element) : 0, inputType: !['date', 'datetime-local'].includes(type) && pickerTime ? 'datetime' : type, readOnly: element.readOnly, min: element.min || '', max: element.max || '' } } : {}),
       ...(element.matches('.ant-picker-ok button') ? { dateConfirm: true } : {}),
@@ -445,7 +447,6 @@ const LOADING_SCRIPT = `(() => {
   });
 })()`;
 
-const ALLOWED_KEYS = new Set(['Enter', 'Escape', 'Tab', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
 
 /** 解析 agent-browser eval 的输出：脚本返回 JSON 字符串，命令输出会再包一层 JSON。 */
 function parseProbeOutput(output: string): ProbeResult {
@@ -686,6 +687,7 @@ export function createBrowserPort(
             ?.filter(item => item.control?.selector === found.control!.selector);
           if (current?.length !== 1 || current[0].role !== found.role || current[0].name !== found.name
             || current[0].ref !== found.ref || current[0].value !== found.value || current[0].checked !== found.checked
+            || (action.type === 'press' && (current[0].selectionStart !== found.selectionStart || current[0].selectionEnd !== found.selectionEnd))
             || current[0].control?.field !== found.control.field || JSON.stringify(current[0].tableRow) !== JSON.stringify(found.tableRow)
             || JSON.stringify(current[0].selection?.options) !== JSON.stringify(found.selection?.options)
             || JSON.stringify(current[0].date) !== JSON.stringify(found.date)
@@ -797,7 +799,15 @@ export function createBrowserPort(
           return agent.fill(found.control?.selector ?? found.ref, action.value).trim();
         }
         case 'press':
-          if (!ALLOWED_KEYS.has(action.key)) throw new Error(`不支持的按键：${action.key}`);
+          if (!PAGE_KEYS.has(action.key)) throw new Error(`不支持的按键：${action.key}`);
+          if (['Enter', 'Control+a', 'Meta+a', 'Delete', 'Backspace', 'Space'].includes(action.key)) {
+            const focused = observation.targets.find(item => item.focused && item.control);
+            if (focused?.control) {
+              target(focused.id);
+              const selector = JSON.stringify(focused.control.selector);
+              if (JSON.parse(agent.evaluate(`document.activeElement === document.querySelector(${selector})`).trim()) !== true) throw new Error('输入焦点已变化，停止按键');
+            } else if (action.key !== 'Enter') throw new Error('缺少已确认的焦点输入框');
+          }
           return agent.press(action.key).trim();
         case 'scroll': {
           if ('targetId' in action) {

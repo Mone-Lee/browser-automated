@@ -98,6 +98,9 @@ export interface ObservationTarget {
   /** 控件自身的加载状态；用于等待页面响应，不代表业务操作已经完成。 */
   busy?: boolean;
   focused?: boolean;
+  /** 只采集焦点输入框的文本选区，供键盘动作核验。 */
+  selectionStart?: number | null;
+  selectionEnd?: number | null;
   readOnly?: boolean;
   /** 只暴露已观测的可滚动下拉容器，不让 Agent 提交任意滚动选择器。 */
   scroll?: { top: number; height: number; scrollHeight: number };

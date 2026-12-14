@@ -1,6 +1,6 @@
 /** 基于最新控件状态规划上传、日期、选择和表格勾选；每次只产生一个受门禁约束的动作，并确定性核验直接结果。 */
 import { normalizeDateInputValue } from '#browser-core/date-option';
-import { optionPosition, requestedRowOf, scopedClickTargets } from './step-rules.js';
+import { EDIT_KEYS, keyboardStep, optionPosition, requestedRowOf, scopedClickTargets } from './step-rules.js';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, ObservationTarget, StepCondition, StepIntent } from './types.js';
 
 /** 仅保留紧邻上一步成功填写的输入身份，不跨场景继承焦点或输入值。 */
@@ -107,6 +107,18 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     if (!scoped[0].visible) return { ...base, kind: 'act', action: { type: 'scroll', targetId: scoped[0].id } };
     return undefined;
   }
+  const keyboard = keyboardStep(text);
+  if (keyboard) {
+    if (history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'press')) return check();
+    if (!keyboard.input || history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'fill' && !item.outcome.startsWith('error:'))) {
+      if (keyboard.key === 'Enter' || EDIT_KEYS.has(keyboard.key)) {
+        const focused = targets.filter(item => item.focused && !item.disabled && !item.readOnly && item.control?.selector === pendingInput?.selector
+          && item.value === pendingInput?.value && item.role === pendingInput?.role);
+        if (!pendingInput || observation.url !== pendingInput.url || focused.length !== 1 || (keyboard.key === 'Enter' && focused[0].enterSubmitsForm)) return blocked('输入焦点或内容已变化，或回车可能提交整张表单');
+      }
+      return { ...base, kind: 'act', action: { type: 'press', key: keyboard.key } };
+    }
+  }
   const fields = observation.targets.filter(item => (!requestedRow || item.tableRow?.position === requestedRow) && item.control?.field && (quotes[0]
     ? fieldName(item.control.field) === fieldName(quotes[0]) : text.includes(fieldName(item.control.field))));
   const fieldTargets = fields.filter(item => item.visible);
@@ -147,8 +159,6 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
   }
 
   if (/上传/u.test(text) && history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'upload' && !item.outcome.startsWith('error:'))) return check();
-  if (/按\s*(?:Enter|回车)|按下\s*(?:Enter|回车)/iu.test(text) && history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'press' && item.decision.action.key === 'Enter' && !item.outcome.startsWith('error:'))) return check();
-
   if (/上传/u.test(text) && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'upload')) {
     const urls = extractUploadUrls(text);
     const files = fieldTargets.filter(item => item.role === 'file' && item.upload && !item.disabled);
@@ -169,13 +179,6 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
         if (slots.length === urls.length && new Set(slots.map(item => item.upload!.slot)).size === slots.length) return { ...base, kind: 'act', action: { type: 'upload', targetId: slots[0].id, targetIds: slots.map(item => item.id), urls }, write: write('对应各槽位依次出现新增图片预览且无错误') };
       }
     }
-  }
-
-  if (/按\s*(?:Enter|回车)|按下\s*(?:Enter|回车)/iu.test(text) && !history.length) {
-    if (!pendingInput) return blocked('没有紧邻上一步已验证的输入，无法安全执行回车确认');
-    const focused = targets.filter(item => item.focused && item.control?.selector === pendingInput.selector && item.value === pendingInput.value && item.role === pendingInput.role);
-    if (observation.url !== pendingInput.url || focused.length !== 1 || focused[0].enterSubmitsForm || focused[0].disabled) return blocked('上一步输入焦点或内容已变化，或回车可能提交整张表单');
-    return { ...base, kind: 'act', action: { type: 'press', key: 'Enter' } };
   }
 
   const operationText = text.replace(/[「“"]([^」”"]+)[」”"]/gu, '');

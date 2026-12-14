@@ -4,7 +4,7 @@ import { choice, image, TypeSafeClient } from '@typesafe-ai/sdk';
 import sharp from 'sharp';
 import { extractUploadUrls } from './control-actions.js';
 import { describeObservation, matchesNavigationTarget } from './model.js';
-import { fillValueOf, scopedClickTargets } from './step-rules.js';
+import { fillValueOf, keyboardStep, scopedClickTargets } from './step-rules.js';
 import { createTypeSafeFetch } from './typesafe-transport.js';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, StepCondition, StepIntent } from './types.js';
 
@@ -211,7 +211,7 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
             options[`upload_${target.id}`] = `上传到 file「${target.name}」（接受：${target.upload!.accept || '未限制'}，${target.upload!.multiple ? '多文件' : '单文件'}）`;
           }
         }
-        if (wantsEnter && !done('press')) options.press_enter = '按 Enter 键';
+        if (wantsEnter && !done('press') && (!keyboardStep(text)?.input || done('fill'))) options.press_enter = '按 Enter 键';
       }
       // 已观测但不在视口内的目标可以直接滚入视野，避免只提供整页方向导致嵌套表单反复空滚。
       for (const target of described.targets) {
@@ -240,7 +240,7 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
           : 'TypeSafe 无法在当前页面唯一确定本步要操作的目标，请检查步骤原文与页面是否一致' };
         if (selected === 'check') return intent.conditions.length ? { ...base, kind: 'check', conditionIds: intent.conditions.map(item => item.id) } : undefined;
         if (selected === 'press_enter') return { ...base, kind: 'act', action: { type: 'press', key: 'Enter' } };
-        if (selected.startsWith('fill_')) return { ...base, kind: 'act', action: { type: 'fill', targetId: selected.slice(5), value: fillValue! }, write: { sourceText, expected } };
+        if (selected.startsWith('fill_')) return { ...base, kind: 'act', action: { type: 'fill', targetId: selected.slice(5), value: fillValue! }, write: { sourceText, expected: keyboardStep(text)?.input ? '对应输入框已显示原文输入值' : expected } };
         if (selected.startsWith('upload_')) return { ...base, kind: 'act', action: { type: 'upload', targetId: selected.slice(7), urls }, write: { sourceText, expected } };
         if (selected.startsWith('up_') || selected.startsWith('down_')) {
           const [direction, targetId] = selected.split('_');
