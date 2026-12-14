@@ -82,6 +82,16 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     && !observation.targets.some(item => item.tableRow?.position === requestedRow)) {
     return blocked(`当前页面没有可定位的第 ${requestedRow} 个数据行，请先完成生成表格行的前置步骤`);
   }
+  if (!fields.length && !requestedRow && quotes[0] && /上传|选择/u.test(text) && !history.some(item => item.decision.kind === 'act' && item.decision.action.type !== 'scroll')) {
+    const forms = targets.filter(item => item.scroll && item.role === 'form-scroll');
+    if (forms.length === 1) {
+      const form = forms[0];
+      const state = form.scroll!;
+      const startedDown = history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'scroll' && 'direction' in item.decision.action && item.decision.action.direction === 'down');
+      if (!startedDown && state.top > 0) return { ...base, kind: 'act', action: { type: 'scroll', targetId: form.id, direction: 'up' } };
+      if (state.top + state.height < state.scrollHeight - 1) return { ...base, kind: 'act', action: { type: 'scroll', targetId: form.id, direction: 'down' } };
+    }
+  }
   if (!fieldTargets.length) {
     const hidden = fields.filter(item => item.control && !item.disabled && (item.selection || item.upload || item.date || ['button', 'textbox', 'spinbutton', 'searchbox'].includes(item.role ?? '')));
     // 同一字段有多个上传入口且都不在视口内时，先滚动到第一个入口，再重新观察页面，解决入口存在却无法定位的问题。

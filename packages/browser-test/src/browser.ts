@@ -350,6 +350,13 @@ const PROBE_SCRIPT = `(() => {
     if (name) controls.push({ ref: selectorOf(dialog), role: 'dialog', name, visible: true });
   }
 
+  // 长表单可能在独立抽屉或弹窗内按需挂载字段，只暴露可确认的滚动容器。
+  for (const element of document.querySelectorAll('form, .ant-drawer-body, .ant-modal-body, .el-dialog__body, [role="dialog"]')) {
+    if (!displayed(element) || !/(auto|scroll)/.test(getComputedStyle(element).overflowY) || element.scrollHeight <= element.clientHeight) continue;
+    const selector = selectorOf(element);
+    controls.push({ role: 'form-scroll', ref: selector, name: '表单滚动区域', visible: true, control: { selector, label: '表单滚动区域' },
+      scroll: { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight } });
+  }
   // 仅继续读取宿主在本次文档实际上传过的区域；输入框消失不代表上传失败，也不生成可写入的虚拟文件控件。
   for (const tracked of __UPLOAD_REGIONS__) {
     const scope = document.querySelector(tracked.upload.scope);
@@ -786,8 +793,8 @@ export function createBrowserPort(
               if (!found.control) return agent.scrollIntoView(found.ref).trim();
               return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.upload?.scope ?? found.ref)}); if (!element) throw new Error('滚动目标已变化'); element.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); ${SYNC_HEADER} return '已将目标滚入视野中央'; })()`).trim();
             }
-            if (!found.scroll || !found.control || !['up', 'down'].includes(action.direction)) throw new Error('目标不是已观测的可滚动下拉容器');
-            return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.control.selector)}); if (!element) throw new Error('滚动容器已变化'); element.scrollBy({top: element.clientHeight * ${action.direction === 'up' ? '-0.8' : '0.8'}}); return '已滚动下拉容器'; })()`).trim();
+            if (!found.scroll || !found.control || !['up', 'down'].includes(action.direction)) throw new Error('目标不是已观测的可滚动容器');
+            return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.control.selector)}); if (!element) throw new Error('滚动容器已变化'); element.scrollBy({top: element.clientHeight * ${action.direction === 'up' ? '-0.8' : '0.8'}}); return '已滚动目标容器'; })()`).trim();
           }
           if ('direction' in action) return agent.scroll(action.direction).trim();
           const tables = observation.evidence.find(item => item.source === 'table-structure')?.actual as TableView[] | undefined;

@@ -388,7 +388,7 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
     case 'scroll':
       if ('targetId' in action) {
         const target = latest.targets.find(item => item.id === action.targetId);
-        return target && (!action.direction || (target.visible && target.scroll && ['up', 'down'].includes(action.direction))) ? null : { error: '滚动目标不存在或不是已观测的可滚动下拉容器' };
+        return target && (!action.direction || (target.visible && target.scroll && ['up', 'down'].includes(action.direction))) ? null : { error: '滚动目标不存在或不是已观测的可滚动容器' };
       }
       if ('direction' in action) return ['up', 'down', 'left', 'right'].includes(action.direction) ? null : { error: '滚动方向无效' };
       const tables = latest.evidence.find(item => item.source === 'table-structure')?.actual as TableView[] | undefined;
