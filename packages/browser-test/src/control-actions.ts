@@ -136,8 +136,9 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     return { ...base, kind: 'act', action: { type: 'press', key: 'Enter' } };
   }
 
-  const bulk = /(?:勾选|选中|选择).{0,12}前\s*(\d+)\s*(?:条|行)/u.exec(text);
-  const selectAll = /(?:勾选|选中|选择).{0,12}(?:表格.{0,6})?全(?:部|选)|全选(?:表格|数据|记录|行)/u.test(text);
+  const operationText = text.replace(/[「“"]([^」”"]+)[」”"]/gu, '');
+  const bulk = /(?:勾选|选中|选择).{0,12}前\s*(\d+)\s*(?:条|行|个)/u.exec(operationText);
+  const selectAll = /(?:勾选|选中|选择).{0,12}(?:表格.{0,6})?全(?:部|选)|全选(?:表格|数据|记录|行)/u.test(operationText);
   if (bulk || selectAll) {
     // 原文明示表头入口时必须操作该入口，不能用逐行勾选替代。
     if (selectAll && /表头|首行的全选复选框/u.test(text)) {
@@ -148,16 +149,18 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
       if (header.disabled) return blocked('表头全选复选框已禁用');
       return header.checked === true ? check() : { ...base, kind: 'act', action: { type: 'set-checked', targetId: header.id, checked: true }, write: write('表头全选复选框已勾选') };
     }
-    const boxes = targets.filter(item => item.role === 'checkbox' && item.tableRow);
+    const boxes = observation.targets.filter(item => item.role === 'checkbox' && item.tableRow && !item.tableRow.header);
     const tables = [...new Set(boxes.map(item => item.tableRow!.table))];
     if (tables.length !== 1 || observation.capture.probeFailed || observation.capture.rowsTruncated || observation.capture.targetsTruncated) return blocked('表格勾选范围不唯一或采集不完整');
-    const rows = boxes.filter(item => !item.tableRow!.header).sort((a, b) => a.tableRow!.row - b.tableRow!.row);
+    const rows = boxes.sort((a, b) => a.tableRow!.row - b.tableRow!.row);
     if (!rows.length || new Set(rows.map(item => item.tableRow!.row)).size !== rows.length) return blocked('数据行复选框缺失或一行存在多个候选');
     const count = bulk ? Number(bulk[1]) : rows.length;
     if (!Number.isInteger(count) || count < 1 || count > rows.length) return blocked('表格数据行数量不足或勾选数量无效');
-    const exact = /仅|只/u.test(text);
+    if (rows.some((item, index) => item.tableRow!.position !== index + 1 || item.tableRow!.total !== rows.length || typeof item.checked !== 'boolean')) return blocked('缺少完整的数据行与复选框对应关系');
+    const exact = /仅|只/u.test(operationText);
     const next = rows.find((item, index) => index < count ? item.checked !== true : exact && item.checked === true);
     if (!next) return check();
+    if (!next.visible) return { ...base, kind: 'act', action: { type: 'scroll', targetId: next.id } };
     if (next.disabled) return blocked('要求勾选的行已禁用');
     return { ...base, kind: 'act', action: { type: 'set-checked', targetId: next.id, checked: rows.indexOf(next) < count }, write: write('对应数据行达到要求的勾选状态') };
   }

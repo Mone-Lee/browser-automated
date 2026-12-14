@@ -16,6 +16,7 @@ export const ASSERTION_GUIDANCE = `当前 Web run 支持的 Then 句式（继承
 - 页面正文与控件：Then 页面包含“原文”，Then 页面显示“查询”按钮，Then 页面存在“名称”元素，Then 页面至少有 3 个可交互元素。数量只统计已采集的可操作控件，不能替代业务记录数。
 - 列表记录存在：Then 列表的“列名”列中存在内容为“原文值”的记录。列名、取值和对象范围必须来自原文，不得为套句式补造或丢失限定。
 - 步骤条激活：Then “步骤名称”步骤处于当前激活状态。例如原文“当前处于‘直播间商品设置’步骤”规范为 Then “直播间商品设置”步骤处于当前激活状态。核验同名步骤的当前状态标记；页面出现名称不等于激活，不得改成仅包含标题的断言。
+- 表格前 N 行：Then 当前查询结果表格中前3行数据行前的复选框均为勾选状态。数字使用原文指定的正整数，按数据行顺序逐行核验，排除表头，不限制后续行。不得用于“仅勾选前 N 行”。
 - 表格全选：Then 当前查询结果表格中所有数据行前的复选框均为勾选状态。须完整采集唯一结果表格的数据行及复选框，不能仅凭表头状态推定全部已勾选。
 前端冒烟允许核验某种结果，不代表当前执行器已支持描述该结果的任意自然语言。其他句式不能标为可执行；只有在语义、对象范围和结果完全等价时才转换为支持的句式。无法等价表达时保留原文预期并添加具体 todo，说明“当前执行器尚不支持该断言句式，需要补充解释与取证支持”，不得删除预期、改成 When 点击或以更弱断言绕过；这是工具能力缺口，不要求用户重新证明已明确的需求。
 草稿生成后以及预览转正式文件前，逐条按最近的 Given/When/Then 展开 And 的继承语义，核对 Then/And 是否符合上述受支持句式；不支持的保留待确认，不能仅因为 Gherkin 语法合法、用户确认或无历史 TODO 就宣称可执行。已有正式文件不自动改写。句式支持只说明可以解释，实际状态仍须运行时依据页面证据核验。`;
@@ -64,6 +65,10 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     return /^已登录\S{0,20}$/u.test(text) ? single('login', text, text) : undefined;
   }
   if (semantic === 'Then') {
+    const prefix = /^当前查询结果表格中前\s*([1-9]\d*)\s*行(?:数据行)?前的复选框均为勾选状态$/u.exec(text);
+    if (prefix && Number.isSafeInteger(Number(prefix[1]))) {
+      return single('assertion', text, text, { rule: { type: 'first-rows-checked', count: Number(prefix[1]) } });
+    }
     if (/^当前查询结果表格中所有数据行前的复选框均为勾选状态$/u.test(text)) {
       return single('assertion', text, `${text}；须唯一确定查询结果表格并完整采集所有数据行的复选框状态，不能仅凭表头全选状态或部分行推定全部已勾选`);
     }
@@ -95,6 +100,9 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
   }
   if (/^在查询结果表格中，勾选表格首行的全选复选框$/u.test(text)) {
     return single('interaction', text, '查询结果表格的表头全选复选框已勾选');
+  }
+  if (/^(?:在)?(?:查询结果)?(?:表格|列表|数据行)?(?:中[，,]?)?(?:仅|只)?(?:勾选|选中|选择)(?:表格|列表|数据行)?(?:前\s*[1-9]\d*\s*(?:行|条|个)|(?:表头)?全选(?:复选框)?|全部数据行)$/u.test(text) && /表格|列表|数据行/u.test(text)) {
+    return single('interaction', text, /表头/u.test(text) ? '表头全选复选框已勾选' : text + '后，指定范围内的数据行已按要求勾选');
   }
   const fill = new RegExp(`(?:输入|填写为)(${QUOTED})$`, 'u').exec(text);
   if (fill) {

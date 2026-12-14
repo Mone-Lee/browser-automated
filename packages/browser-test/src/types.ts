@@ -57,6 +57,8 @@ export type ConditionRule =
   /** 指定页签已处于选中状态；名称允许带动态数量后缀。 */
   | { type: 'tab-selected'; name: string }
   /** 至少有一条非空数据行；指定列名时，只匹配该列中的文本。 */
+  /** 从第一条数据行起核验指定数量的复选框，不约束后续行。 */
+  | { type: 'first-rows-checked'; count: number }
   | { type: 'rows-exist'; column?: string; text?: string }
   | { type: 'rows-all-contain'; text: string; column?: string };
 

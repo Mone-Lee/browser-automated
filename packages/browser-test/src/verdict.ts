@@ -76,6 +76,24 @@ function evaluateRule(rule: ConditionRule, observation: Observation): RuleOutcom
       if (found.length !== 1) return blocked(`无法唯一定位页签“${rule.name}”`, evidenceIds);
       return verdict(found[0].selected, found[0], evidenceIds);
     }
+    case 'first-rows-checked': {
+      const evidenceIds = [targetsId];
+      if (capture.probeFailed || capture.rowsTruncated || capture.targetsTruncated) return blocked('表格或复选框采集不完整', evidenceIds);
+      const boxes = observation.targets.filter(item => item.role === 'checkbox' && item.tableRow && !item.tableRow.header);
+      if (new Set(boxes.map(item => item.tableRow!.table)).size !== 1) return blocked('无法唯一确定含行复选框的结果表格', evidenceIds);
+      // 固定表头可能与表体分离，以表体的数据行次序为准，不能取前几个已采集的复选框代替。
+      const total = boxes[0].tableRow!.total;
+      if (total === undefined || total < rule.count || boxes.some(item => item.tableRow!.total !== total || item.tableRow!.position === undefined)) {
+        return blocked('数据行不足或无法确认数据行顺序', evidenceIds);
+      }
+      const prefix = boxes.filter(item => item.tableRow!.position! <= rule.count).sort((a, b) => a.tableRow!.row - b.tableRow!.row);
+      if (prefix.length !== rule.count || prefix.some((item, index) => item.tableRow!.position !== index + 1
+        || (index > 0 && item.tableRow!.row === prefix[index - 1].tableRow!.row) || typeof item.checked !== 'boolean')) {
+        return blocked(`前${rule.count}行的复选框缺失、重复或状态不明`, evidenceIds);
+      }
+      const states = prefix.map(item => ({ 行号: item.tableRow!.position, 已勾选: item.checked }));
+      return verdict(states.every(item => item.已勾选), states, evidenceIds);
+    }
     case 'rows-exist':
     case 'rows-all-contain': {
       const headers = rows.filter(row => row.header);

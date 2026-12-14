@@ -56,6 +56,7 @@ const KIND_BY_SEMANTIC: Record<SemanticStep['semantic'], StepIntent['kind'][]> =
 };
 const RULE_FIELDS: Record<ConditionRule['type'], string[]> = {
   'text-present': ['text'], 'text-absent': ['text'], 'url-contains': ['value'],
+  'first-rows-checked': [],
   'target-minimum': [], 'target-present': ['name'], 'target-absent': ['name'], 'tab-selected': ['name'], 'rows-exist': [], 'rows-all-contain': ['text'],
 };
 const WRITE_PATTERN = /选择|勾选|选中|切换|输入|填写|取消|开启|关闭|上传|upload|创建|新增|添加|编辑|修改|提交|删除|保存|确定|确认|发布|支付|下架|上架|审核|驳回|create|add|edit|update|submit|delete|remove|save|confirm|publish|pay/iu;
@@ -184,6 +185,10 @@ function validateIntent(raw: unknown, step: SemanticStep, entryOpened: boolean):
     if (item.rule && item.evidenceKind !== 'page') return `条件 ${item.id} 的 ${item.evidenceKind} 证据不能附带页面规则`;
     if (item.rule) {
       if (item.rule.type === 'target-minimum' && (!Number.isSafeInteger(item.rule.count) || item.rule.count < 1)) return '要求的元素数量无效';
+      if (item.rule.type === 'first-rows-checked') {
+        const expected = ruleIntent(step.semantic, step.text)?.conditions[0]?.rule;
+        if (expected?.type !== 'first-rows-checked' || expected.count !== item.rule.count) return '勾选断言的行数或范围与原文不符';
+      }
       const fields = RULE_FIELDS[item.rule.type as ConditionRule['type']];
       if (!fields || fields.some(field => typeof (item.rule as unknown as Record<string, unknown>)[field] !== 'string' || !(item.rule as unknown as Record<string, string>)[field])) return `条件 ${item.id} 的规则无效`;
       if (item.rule.type === 'rows-exist' || item.rule.type === 'rows-all-contain') {
@@ -344,7 +349,7 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
       if (actions.some(item => item.decision.kind === 'act' && item.decision.write && item.decision.action.type === action.type && (['fill-date', 'select-option', 'set-checked', 'upload'].includes(action.type) ? item.target?.ref === target.ref : item.target?.role === target.role && item.target?.name === target.name))) return { error: `本步骤已对“${target.name}”执行过同类写操作，停止以避免重复提交`, fatal: true };
       if (decision.write) {
         // 原文明示按行序勾选时，以唯一表格中的实际行号定位，允许行文本相同。
-        const orderedRow = action.type === 'set-checked' && target.tableRow && /前\s*\d+\s*(?:条|行)|全选|全部/u.test(intent.source.original)
+        const orderedRow = action.type === 'set-checked' && target.tableRow && /前\s*\d+\s*(?:条|行|个)|全选|全部/u.test(intent.source.original)
           && !latest.capture.probeFailed && !latest.capture.rowsTruncated && !latest.capture.targetsTruncated
           && new Set(latest.targets.flatMap(item => item.tableRow ? [item.tableRow.table] : [])).size === 1;
         // 同名选项只在唯一展开的所属组合框面板内比较，其他字段的同名值不能制造歧义。
