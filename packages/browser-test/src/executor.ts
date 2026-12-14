@@ -664,6 +664,26 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
       return finish(found ? 'PASS' : 'FAIL', found ? undefined : '对应单元格未展示要求的按钮');
     }
 
+    // 人工选择本地文件只接管一次，恢复后仍依据同一上传区域的新增预览核验。
+    const manual = step.semantic === 'When' && /^(?:手动|人工)上传“([^”]+)”$/u.exec(step.text);
+    if (manual) {
+      ctx.tableSelection = undefined;
+      const files = latest.targets.filter(item => item.role === 'file' && item.upload && item.control?.field === manual[1]);
+      if (files.length !== 1 || files[0].disabled || latest.capture.probeFailed || latest.capture.targetsTruncated) return finish('BLOCKED', '无法唯一定位人工上传区域');
+      const before = latest;
+      const paused = Date.now();
+      progress('等待人工操作：' + step.text);
+      if (!await ctx.port.handoff(step.text + '，完成后继续核验图片预览')) return finish('BLOCKED', '当前无法人工接管上传');
+      deadline += Date.now() - paused;
+      latest = await observe();
+      const current = findUploadTarget(latest.targets, files[0])?.upload;
+      const old = uploadPreviewIdentities(files[0].upload!.previews);
+      const added = uploadPreviewIdentities(current?.previews ?? []).filter(identity => !old.includes(identity));
+      const passed = remaining() > 0 && before.url === latest.url && !latest.capture.probeFailed && current && !current.pending && !current.errors.length && added.length > 0;
+      checks = [{ conditionId: intent.conditions[0].id, by: 'rule', status: passed ? 'PASS' : 'BLOCKED', actual: { added: added.length }, evidenceIds: [before.id + '-targets', latest.id + '-targets'] }];
+      return finish(passed ? 'PASS' : 'BLOCKED', passed ? '人工上传已确认' : '未确认新增图片预览或上传仍未完成');
+    }
+
     // 2. 观测—决策—门禁—执行循环。
     let rejections = 0;
     let noProgress = 0;

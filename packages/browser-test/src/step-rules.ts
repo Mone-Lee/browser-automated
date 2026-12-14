@@ -88,9 +88,10 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     return single('interaction', text, `${text}后，页面或区域已有对应响应（面板、选项状态或页面内容发生变化）`);
   }
 
-  if (/上传/u.test(text)) {
+  if (/上传/u.test(text.replace(/“[^”]*”/gu, ''))) {
+    if (/^(?:手动|人工)上传“[^”]+”$/u.test(text)) return single('interaction', text, '人工上传完成，对应区域出现新增图片预览且无错误');
     const urls = text.match(IMAGE_URL) ?? [];
-    const clause = text.split(/，\s*图片\s*URL/iu)[0];
+    const clause = text.split(/[，,]\s*图片(?:来源)?\s*URL/iu)[0];
     if (!urls.length || !clause || clause === text) return undefined;
     return single('interaction', clause, `${clause}后，对应区域出现${urls.length}张新增图片预览，上传完成且无错误`, { completion: 'upload' });
   }

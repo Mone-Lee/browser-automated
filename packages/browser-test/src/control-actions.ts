@@ -122,7 +122,7 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     const files = fieldTargets.filter(item => item.role === 'file' && item.upload && !item.disabled);
     if (urls.length && files.length) {
       const multiple = files.filter(item => item.upload!.multiple);
-      // 同一个字段的多个入口（批量上传）可能共用一份预览列表。现在确认它们属于同一组、顺序明确且支持 multiple 后，选择第一个入口批量上传；。
+      // 同一个字段的多个入口（批量上传）可能共用一份预览列表。现在确认它们属于同一组、顺序明确且支持多文件后，选择第一个入口批量上传。
       const orderedMultiple = multiple.length > 1 && multiple.every(item => item.upload!.group && Number.isInteger(item.upload!.slot))
         && new Set(multiple.map(item => item.upload!.group)).size === 1
         && new Set(multiple.map(item => item.upload!.slot)).size === multiple.length
