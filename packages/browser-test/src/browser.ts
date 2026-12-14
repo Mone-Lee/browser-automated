@@ -66,7 +66,7 @@ interface ProbeResult {
   rowsTruncated: boolean;
   tables?: TableView[];
   /** 表单值、单选标签及表格行操作的实际定位信息。 */
-  controls?: Array<Omit<ObservationTarget, 'id'>>;
+  controls?: Array<Omit<ObservationTarget, 'id'> & { snapshotName?: string }>;
   /** 记录滚动容器的位置，区分正常滚动和对静止页面的重复动作。 */
   scrolls?: Array<{ index: number; top: number; left: number }>;
   /** 文本节点是否完整落在视口及所有裁剪容器内，仅用于排除截图未覆盖目标的情况。 */
@@ -264,7 +264,7 @@ const PROBE_SCRIPT = `(() => {
       break;
     }
     const formItem = element.closest('.ant-form-item, .el-form-item, fieldset');
-    const field = clean(formItem?.querySelector('label, legend')?.innerText);
+    const field = clean(formItem?.querySelector('label, legend')?.innerText || labels[0]?.innerText);
     const group = cell || formItem;
     // 自定义组件可能连同组件库包装层一起替换为预览；向外保留单槽位容器，不跨入其他上传槽位。
     if (group && uploadScope) {
@@ -293,7 +293,12 @@ const PROBE_SCRIPT = `(() => {
     const identity = headers.flatMap((header, index) => /编号|编码|\\bID\\b/iu.test(clean(header.innerText)) && cells[index] ? [clean(cells[index].innerText)] : []).join(' ');
     const name = context ? label + '（' + (identity || context) + '）' : label;
     const selector = selectorOf(element);
-    return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, visible: actionable(clickElement), disabled, focused: document.activeElement === element, readOnly: element.readOnly === true, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
+    // 从实际子节点保留图标的无障碍名称，只用于合并同一按钮的快照副本，不删减业务名称。
+    const accessibleText = node => node.nodeType === Node.TEXT_NODE ? node.textContent
+      : node.nodeType !== Node.ELEMENT_NODE || node.getAttribute('aria-hidden') === 'true' ? ''
+        : node.getAttribute('aria-label') || Array.from(node.childNodes).map(accessibleText).join(' ');
+    const snapshotName = role === 'button' && !element.hasAttribute('aria-labelledby') ? clean(accessibleText(element)) : undefined;
+    return [{ ref: type === 'file' ? selector : selectorOf(clickElement || element), role, name, snapshotName, visible: actionable(clickElement), disabled, focused: document.activeElement === element, readOnly: element.readOnly === true, control: { selector, label, context, field: column || field, group: group ? selectorOf(group) : undefined }, context,
       ...(scrollable ? { scroll: { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight }, optionPanel: element.closest('[role="listbox"]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.querySelector('[role="listbox"][id]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.id || undefined } : {}),
       ...(element.matches('input, textarea') ? { enterSubmitsForm: !!element.form && !select && !picker && type !== 'search' && !element.closest('[role="search"]') } : {}),
       ...(dateInput ? { date: { group: selectorOf(picker || element), position: picker ? Array.from(picker.querySelectorAll('input')).indexOf(element) : 0, inputType: !['date', 'datetime-local'].includes(type) && pickerTime ? 'datetime' : type, readOnly: element.readOnly, min: element.min || '', max: element.max || '' } } : {}),
@@ -615,8 +620,8 @@ export function createBrowserPort(
       // 表单和表格行操作采用探针的实际控件信息，去除不带上下文的重复快照目标。
       const controls = probe.controls ?? [];
       const targets = parsedTargets.targets.filter(target => !controls.some(control => control.role === target.role
-        && (control.control?.label === target.name.trim() || control.name === target.name.trim())));
-      for (const control of controls) targets.push({ ...control, id: `t${parsedTargets.targets.length + targets.length + 1}` });
+        && (control.control?.label === target.name.trim() || control.name === target.name.trim() || control.snapshotName === target.name.trim())));
+      for (const { snapshotName, ...control } of controls) targets.push({ ...control, id: `t${parsedTargets.targets.length + targets.length + 1}` });
       const targetsTruncated = parsedTargets.truncated;
       const observation: Observation = {
         id,
@@ -660,6 +665,7 @@ export function createBrowserPort(
             ?.filter(item => item.control?.selector === found.control!.selector);
           if (current?.length !== 1 || current[0].role !== found.role || current[0].name !== found.name
             || current[0].ref !== found.ref || current[0].value !== found.value || current[0].checked !== found.checked
+            || current[0].control?.field !== found.control.field || JSON.stringify(current[0].tableRow) !== JSON.stringify(found.tableRow)
             || JSON.stringify(current[0].selection?.options) !== JSON.stringify(found.selection?.options)
             || JSON.stringify(current[0].date) !== JSON.stringify(found.date)
             || current[0].upload?.accept !== found.upload?.accept || current[0].upload?.multiple !== found.upload?.multiple) {

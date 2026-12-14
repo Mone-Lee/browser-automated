@@ -13,7 +13,7 @@ import type { ActionDecision, ActionRecord, AtomicAction, CheckResult, Condition
 import { aggregate, judgeConditions } from './verdict.js';
 import type { JudgeClient } from './typesafe-judge.js';
 import { JudgeUnavailableError } from './judge-errors.js';
-import { ruleIntent } from './step-rules.js';
+import { requestedRowOf, ruleIntent, scopedClickTargets } from './step-rules.js';
 
 /** 带继承后语义的步骤，And 的所属阶段由 run 计算，执行器不重新猜测。 */
 export interface SemanticStep extends FeatureStep {
@@ -257,18 +257,19 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
     && !item.outcome.startsWith('error:') && item.target?.name.replace(/\s+/gu, '') === clickTarget.name.replace(/\s+/gu, ''))) {
     return { error: '本步骤已点击过该名称的目标，请核验已选值或补充取证，不能再次点击已选值入口' };
   }
-  const requestedRow = /表格第\s*(\d+)\s*行/u.exec(intent.source.original);
-  const namedClick = /点击[「“"]([^」”"]+)[」”"]/u.exec(intent.source.original)?.[1];
-  if (requestedRow && clickTarget && namedClick && (clickLabel ?? '').replace(/\s+/gu, '') !== namedClick.replace(/\s+/gu, '')
-    && !['combobox', 'textbox', 'searchbox'].includes(clickTarget.role ?? '')) return { error: '当前点击目标与原文指名的入口不一致，不能用其他按钮代替' };
-  if (requestedRow && 'targetId' in action && !['scroll', 'wait'].includes(action.type)) {
+  const requestedRow = requestedRowOf(intent.source.original);
+  const scoped = scopedClickTargets(intent.source.original, latest.targets);
+  if (clickTarget && scoped && (latest.capture.probeFailed || latest.capture.targetsTruncated || scoped.length !== 1 || scoped[0] !== clickTarget)) {
+    return { error: '指定行或字段内无法唯一确认原文点击目标', fatal: true };
+  }
+  if (requestedRow !== undefined && 'targetId' in action && !['scroll', 'wait'].includes(action.type)) {
     const target = latest.targets.find(item => item.id === action.targetId);
-    const inRow = target?.tableRow?.position === Number(requestedRow[1]);
+    const inRow = target?.tableRow?.position === requestedRow;
     // 表格下拉可由紧邻步骤展开；只认最新观测中唯一且仍展开的所属行控件，不依赖本步点击历史。
-    const owners = target?.optionPanel ? latest.targets.filter(combo => combo.tableRow?.position === Number(requestedRow[1])
+    const owners = target?.optionPanel ? latest.targets.filter(combo => combo.tableRow?.position === requestedRow
       && combo.selection?.expanded && combo.selection.panel === target.optionPanel) : [];
     const opened = ['option', 'scroll-container'].includes(target?.role ?? '') && owners.length === 1;
-    if (target && !inRow && !opened) return { error: `目标不属于原文指定的第 ${requestedRow[1]} 个数据行，不能点击全局入口或其他记录` };
+    if (target && !inRow && !opened) return { error: `目标不属于原文指定的第 ${requestedRow} 个数据行，不能点击全局入口或其他记录` };
   }
 
   const navigation = clickTarget && ['menuitem', 'link', 'button'].includes(clickTarget.role ?? '')
@@ -358,7 +359,8 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
           && new Set(latest.targets.filter(item => item.control?.field === selectionField
             && ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(item.role ?? '')).map(item => item.control?.group)).size === 1
           ? target.control.group : undefined;
-        if (!target.date && !target.upload && !orderedRow && latest.targets.filter(item => item.visible && item.role === target.role && item.name === target.name
+        if (!target.date && !target.upload && !orderedRow && latest.targets.filter(item => (!scoped || scoped.includes(item))
+          && (requestedRow === undefined || item.tableRow?.position === requestedRow || optionPanel) && item.visible && item.role === target.role && item.name === target.name
           && (!selectionGroup || (item.control?.field === selectionField && item.control?.group === selectionGroup))
           && (!optionPanel || item.optionPanel === optionPanel)).length !== 1) return { error: `写操作目标“${target.name}”存在多个同名控件，无法唯一确认业务记录`, fatal: true };
       }

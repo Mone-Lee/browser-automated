@@ -1,5 +1,6 @@
 /** 基于最新控件状态规划上传、日期、选择和表格勾选；每次只产生一个受门禁约束的动作，并确定性核验直接结果。 */
 import { normalizeDateInputValue } from '#browser-core/date-option';
+import { requestedRowOf, scopedClickTargets } from './step-rules.js';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, ObservationTarget, StepCondition, StepIntent } from './types.js';
 
 /** 仅保留紧邻上一步成功填写的输入身份，不跨场景继承焦点或输入值。 */
@@ -62,13 +63,24 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
   const write = (expected: string) => ({ sourceText: text, expected });
   const quotes = [...text.matchAll(/[「“"]([^」”"]+)[」”"]/gu)].map(match => match[1]);
   const targets = observation.targets.filter(item => item.visible);
-  const requestedRow = /表格第\s*(\d+)\s*行/u.exec(text);
-  const fields = observation.targets.filter(item => (!requestedRow || item.tableRow?.position === Number(requestedRow[1])) && item.control?.field && (quotes[0]
+  const scoped = scopedClickTargets(text, observation.targets);
+  if (scoped && history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'click' && !item.outcome.startsWith('error:'))) return check();
+  const requestedRow = requestedRowOf(text);
+  if (requestedRow !== undefined && (requestedRow < 1 || !Number.isSafeInteger(requestedRow) || observation.capture.probeFailed
+    || observation.capture.targetsTruncated || new Set(observation.targets.flatMap(item => item.tableRow?.position === requestedRow ? [item.tableRow.table] : [])).size > 1)) {
+    return blocked('指定行号无效、采集不完整或对应多个表格');
+  }
+  if (scoped) {
+    if (scoped.length !== 1 || observation.capture.probeFailed || observation.capture.targetsTruncated) return blocked('指定行或字段内无法唯一定位点击目标');
+    if (!scoped[0].visible) return { ...base, kind: 'act', action: { type: 'scroll', targetId: scoped[0].id } };
+    return undefined;
+  }
+  const fields = observation.targets.filter(item => (!requestedRow || item.tableRow?.position === requestedRow) && item.control?.field && (quotes[0]
     ? fieldName(item.control.field) === fieldName(quotes[0]) : text.includes(fieldName(item.control.field))));
   const fieldTargets = fields.filter(item => item.visible);
   if (requestedRow && !observation.capture.probeFailed && !observation.capture.targetsTruncated
-    && !observation.targets.some(item => item.tableRow?.position === Number(requestedRow[1]))) {
-    return blocked(`当前页面没有可定位的第 ${requestedRow[1]} 个数据行，请先完成生成表格行的前置步骤`);
+    && !observation.targets.some(item => item.tableRow?.position === requestedRow)) {
+    return blocked(`当前页面没有可定位的第 ${requestedRow} 个数据行，请先完成生成表格行的前置步骤`);
   }
   if (!fieldTargets.length) {
     const hidden = fields.filter(item => item.control && !item.disabled && (item.selection || item.upload || item.date || ['button', 'textbox', 'spinbutton', 'searchbox'].includes(item.role ?? '')));

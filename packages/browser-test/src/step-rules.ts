@@ -4,7 +4,7 @@
  * 由调用方直接受阻并提示改写，不用模板削弱或改写原文预期。点击与按键没有原文预期，只声明“页面已有对应响应”，
  * 具体是否发生交给 TypeSafe 基于页面证据判定。
  */
-import type { StepIntent } from './types.js';
+import type { ObservationTarget, StepIntent } from './types.js';
 
 type Interpretation = Pick<StepIntent, 'kind' | 'scope' | 'conditions'>;
 
@@ -27,6 +27,32 @@ function single(kind: Interpretation['kind'], scope: string, expected: string, e
 /** 去掉句末的“按顺序”等连接词，使“在某框中，按顺序选择…”可直接作为对象描述。 */
 function subjectOf(text: string, action: RegExp): string {
   return text.replace(action, '').replace(/[，,]?\s*(?:按顺序)?\s*$/u, '').trim();
+}
+
+/** 行号仅取自引号外的操作描述，避免输入值或按钮名误触发行限定。 */
+export function requestedRowOf(text: string): number | undefined {
+  const token = /第\s*(\d+|[一二两三四五六七八九十]+)\s*行/u.exec(text.replace(/“[^”]*”/gu, ''))?.[1];
+  if (!token) return undefined;
+  if (/^\d+$/u.test(token)) return Number(token);
+  const digit = (value: string) => '零一二三四五六七八九'.indexOf(value.replace('两', '二'));
+  const [tens, units] = token.split('十');
+  if (units === undefined) return digit(tens);
+  return /^([一二两三四五六七八九]?十[一二三四五六七八九]?)$/u.test(token) ? (tens ? digit(tens) : 1) * 10 + (units ? digit(units) : 0) : -1;
+}
+
+/** 只有明确指名字段或行的点击才缩小范围，不能把页面区域名称当作已确认字段。 */
+export function scopedClickTargets(text: string, targets: ObservationTarget[]): ObservationTarget[] | undefined {
+  const click = /点击“([^”]+)”/u.exec(text);
+  if (!click) return undefined;
+  const row = requestedRowOf(text);
+  const nested = /点击“([^”]+)”字段(?:下方|内|中|下)?的?“([^”]+)”/u.exec(text);
+  const label = nested?.[2] ?? click[1];
+  const field = nested?.[1] ?? /“([^”]+)”(?:字段|列|中|内|下|的|，|\s)*$/u.exec(text.slice(0, click.index))?.[1];
+  if (row === undefined && !field) return undefined;
+  return targets.filter(item => (row === undefined || item.tableRow?.position === row)
+    && (!field || item.control?.field?.replace(/^[*＊\s]+|[：:\s]+$/gu, '') === field)
+    && ['button', 'link', 'menuitem', 'tab', 'combobox', 'treeitem', 'option'].includes(item.role ?? '')
+    && [label, field && field + ' / ' + label].some(name => name && name.replace(/\s+/gu, '') === (item.control?.label ?? item.name).replace(/\s+/gu, '')));
 }
 
 /** 返回规则可确定的解释；无法确定的句式返回 undefined。 */
@@ -53,7 +79,7 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     const rows = /^.*?“([^”]+)”列中存在.*?“([^”]+)”的记录$/u.exec(text);
     return rows ? single('assertion', text, text, { rule: { type: 'rows-exist', column: rows[1], text: rows[2] } }) : undefined;
   }
-  if (/^(?:在.{1,80}?)?点击/u.test(text) || /^按\s*(?:Enter|回车)/iu.test(text)) {
+  if (/^(?:(?:在|表格第).{1,80}?)?点击/u.test(text) || /^按\s*(?:Enter|回车)/iu.test(text)) {
     return single('interaction', text, `${text}后，页面或区域已有对应响应（面板、选项状态或页面内容发生变化）`);
   }
 

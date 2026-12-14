@@ -4,7 +4,7 @@ import { choice, image, TypeSafeClient } from '@typesafe-ai/sdk';
 import sharp from 'sharp';
 import { extractUploadUrls } from './control-actions.js';
 import { describeObservation, matchesNavigationTarget } from './model.js';
-import { fillValueOf } from './step-rules.js';
+import { fillValueOf, scopedClickTargets } from './step-rules.js';
 import { createTypeSafeFetch } from './typesafe-transport.js';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, StepCondition, StepIntent } from './types.js';
 
@@ -168,7 +168,9 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
           ? { agent: '需要填写具体值、业务写入、多义目标、登录接管或复杂推理，交给当前 Agent' }
           : { blocked: '当前页面无法唯一确定本步要操作的目标，或缺少原文依据，停止并说明' }),
       };
-      const described = describeObservation(observation, text);
+      const scoped = scopedClickTargets(text, observation.targets);
+      const candidates = scoped ?? observation.targets;
+      const described = describeObservation(scoped ? { ...observation, targets: scoped } : observation, text);
       const done = (type: string) => history.some(item => item.decision.kind === 'act' && item.decision.action.type === type && !item.outcome.startsWith('error:'));
       const when = intent.semantic === 'When';
       const fillValue = when ? fillValueOf(text) : undefined;
@@ -186,7 +188,7 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
           const role = target.role ?? '';
           if (!target.visible || !target.name.trim() || !['button', 'link', 'tab', 'menuitem', 'treeitem', 'option', 'combobox'].includes(role)) continue;
           // 描述使用控件标签，唯一性也按相同名称口径检查，避免与带行上下文的原始名称混比。
-          if (observation.targets.filter(item => item.visible && item.role === target.role && (item.control?.label ?? item.name) === target.name).length !== 1) continue;
+          if (candidates.filter(item => item.visible && item.role === target.role && (item.control?.label ?? item.name) === target.name).length !== 1) continue;
           const writes = WRITE_NAME.test(target.name.replace(/\s+/gu, '')) && role !== 'tab';
           // 按钮排版可能在文字间插入空格，授权比对与写入识别保持相同的名称归一化规则。
           if (writes && !text.replace(/\s+/gu, '').includes(target.name.replace(/\s+/gu, ''))) continue;
@@ -196,7 +198,7 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
           if (history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'click'
             && !item.outcome.startsWith('error:') && item.target?.name.replace(/\s+/gu, '') === originalTarget.name.replace(/\s+/gu, ''))) continue;
           // 数量来自描述裁剪前的已采集目标；原始采集是否完整仍由 sourceCapture 单独说明。
-          options[target.id] = `点击 ${role}「${target.name}」${target.field ? `（字段：${target.field}）` : ''}（裁剪前已采集的同角色同名可见目标数：1）`;
+          options[target.id] = `点击 ${role}「${target.name}」${target.field ? `（字段：${target.field}）` : ''}（指定范围内裁剪前已采集的同角色同名可见目标数：1）`;
         }
         // 填写值与上传地址只来自原文，选择方只决定落在哪个控件。
         if (fillValue !== undefined && !done('fill')) {
