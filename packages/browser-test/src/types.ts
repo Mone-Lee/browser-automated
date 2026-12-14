@@ -111,7 +111,7 @@ export interface ObservationTarget {
   /** 下拉选项或级联菜单路径项的实际选中状态，不以焦点或悬停代替。 */
   selected?: boolean;
   /** 表格控件所在的表格、行及是否为表头，不按页面输入框顺序猜测业务行。 */
-  tableRow?: { table: number; row: number; header: boolean; /** 排除表头和占位行后，从 1 开始的数据行次序。 */ position?: number };
+  tableRow?: { table: number; row: number; header: boolean; /** 排除表头和占位行后，从 1 开始的数据行次序。 */ position?: number; /** 仅能确认完整表体时记录行总数。 */ total?: number };
   /** 文件输入可隐藏；scope 关联可在输入框卸载后继续观察的上传区域，不把文件选中等同于上传成功。 */
   upload?: { accept: string; multiple: boolean; files: string[]; previews: string[]; pending: boolean; errors: string[]; group?: string; slot?: number; scope?: string };
   /** 记录控件所在行、字段等上下文，用于区分同名操作及关联业务对象。 */

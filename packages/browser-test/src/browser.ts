@@ -80,6 +80,24 @@ interface ProbeResult {
 const TEXT_LIMIT = 20_000;
 const ROW_LIMIT = 200;
 
+// 采集与滚动共用相同的行列顺序。虚拟表的独立表头、表体按最近的组件根节点归并。
+const TABLE_DOM = `
+  const rowSelector = 'tr, [role="row"], .ant-table-tbody-virtual-holder-inner .ant-table-row';
+  const cellSelector = 'th, td, [role="cell"], [role="gridcell"], [role="columnheader"], .ant-table-row > .ant-table-cell';
+  const ownerOf = row => row.closest('.ant-table-virtual') || row.closest('table, [role="table"], [role="grid"]');
+  const tableElements = Array.from(document.querySelectorAll('table, [role="table"], [role="grid"], .ant-table-virtual')).filter(table => ownerOf(table) === table);
+  const rowsOf = table => Array.from(table.querySelectorAll(rowSelector)).filter(row => ownerOf(row) === table);
+  const cellsOf = row => Array.from(row.children).filter(cell => cell.matches(cellSelector));
+`;
+
+// 只在执行滚动动作后同步虚拟表头，观测阶段不改变页面位置。
+const SYNC_HEADER = `
+  const virtual = element.closest('.ant-table-virtual');
+  const body = element.closest('.ant-table-tbody-virtual-holder');
+  const header = virtual?.querySelector('.ant-table-header');
+  if (body && header) header.scrollLeft = body.scrollLeft;
+`;
+
 /**
  * 固定的只读页面探针，供 observe 在浏览器上下文中执行。
  *
@@ -97,19 +115,32 @@ const PROBE_SCRIPT = `(() => {
   const text = fullText.slice(0, ${TEXT_LIMIT});
 
   // 通用行采集不假设其属于表格，用于保留 role=row 等非标准表格中的基础文本。
-  const allRows = Array.from(document.querySelectorAll('tr, [role="row"]'));
+  ${TABLE_DOM}
+  const allRows = Array.from(document.querySelectorAll(rowSelector));
   const rows = allRows.slice(0, ${ROW_LIMIT}).map((row) => {
-    const cells = Array.from(row.querySelectorAll('th, td, [role="cell"], [role="gridcell"], [role="columnheader"]'));
+    const cells = cellsOf(row);
     const header = cells.length > 0 && cells.every((cell) => cell.tagName === 'TH' || cell.getAttribute('role') === 'columnheader');
     return { header, cells: cells.map((cell) => clean(cell.innerText)) };
   });
 
   // 结构化表格只保留可见、列数稳定且恰有一行表头的简单表格，避免合并单元格导致列语义错位。
-  const tableElements = Array.from(document.querySelectorAll('table, [role="table"], [role="grid"]'));
+  const rowInfo = new Map();
+  let partialTable = false;
+  for (const [index, table] of tableElements.entries()) {
+    const rows = rowsOf(table);
+    const data = rows.filter(row => !row.matches('.ant-table-measure-row, [aria-hidden="true"]') && row.getBoundingClientRect().height > 0
+      && cellsOf(row).some(cell => !cell.matches('th, [role="columnheader"]')) && !row.querySelector('[colspan]:not([colspan="1"])'));
+    const holder = table.querySelector('.ant-table-tbody-virtual-holder');
+    const partial = holder && (holder.scrollTop > 0 || holder.scrollHeight > holder.clientHeight);
+    if (partial) partialTable = true;
+    const atStart = !holder || holder.scrollTop === 0;
+    const positions = new Map(data.map((row, i) => [row, i + 1]));
+    rows.forEach((row, i) => rowInfo.set(row, { table: index, row: i, header: cellsOf(row).some(cell => cell.matches('th, [role="columnheader"]')),
+      position: atStart ? positions.get(row) : undefined, total: partial ? undefined : data.length }));
+  }
   const tables = tableElements.flatMap((table, index) => {
     if (!table.getClientRects().length) return [];
-    const rows = Array.from(table.querySelectorAll('tr, [role="row"]')).filter(row => row.closest('table, [role="table"], [role="grid"]') === table);
-    const cellsOf = row => Array.from(row.children).filter(cell => cell.matches('th, td, [role="cell"], [role="gridcell"], [role="columnheader"]'));
+    const rows = rowsOf(table);
     const headerRows = rows.filter(row => { const cells = cellsOf(row); return cells.length && cells.every(cell => cell.matches('th, [role="columnheader"]')); });
     if (headerRows.length !== 1) return [];
     const headers = cellsOf(headerRows[0]);
@@ -204,7 +235,7 @@ const PROBE_SCRIPT = `(() => {
   // 同时采集显式按钮、组合框角色及常见下拉入口包装层，覆盖入口本身不是原生输入框的情况。
   // 合并后按元素引用去重：同一个元素命中多个选择器只处理一次；不同的包装层和内部输入框仍是不同目标。
   // 示例：一个元素同时带有组合框角色和下拉入口类名，只保留一份；若包装层内另有输入框，仍分别保留。
-  const controls = [...new Set([...document.querySelectorAll('input, textarea, select, [role="button"], [role="combobox"], .ant-select-selector, .el-select__wrapper, [role="radio"], [role="checkbox"], [role="switch"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="treeitem"], .ant-cascader-menu-item, .el-cascader-node, [role="option"], .ant-select-item-option, .el-select-dropdown__item, .ant-picker-cell[title], .ant-picker-ok button, [role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap, .ant-upload-select, .el-upload, tr button, tr a, [role="row"] [role="button"], a[href]'), ...formEntries])].flatMap(element => {
+  const controls = [...new Set([...document.querySelectorAll('input, textarea, select, [role="button"], [role="combobox"], .ant-select-selector, .el-select__wrapper, [role="radio"], [role="checkbox"], [role="switch"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="treeitem"], .ant-cascader-menu-item, .el-cascader-node, [role="option"], .ant-select-item-option, .el-select-dropdown__item, .ant-picker-cell[title], .ant-picker-ok button, [role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap, .ant-upload-select, .el-upload, button, tr a, .ant-table-row a, [role="row"] [role="button"], a[href]'), ...formEntries])].flatMap(element => {
     const type = (element.getAttribute('type') || '').toLowerCase();
     if (['hidden', 'password'].includes(type)) return [];
     const scrollable = element.matches('[role="listbox"], .rc-virtual-list-holder, .el-select-dropdown__wrap') && element.scrollHeight > element.clientHeight && element.clientHeight > 0;
@@ -218,12 +249,12 @@ const PROBE_SCRIPT = `(() => {
     // 组件库常将原生选择框设为透明，用外层标签或选择框包装层承接点击；离屏标签仍保留供滚动取证。
     const clickElement = type === 'file' ? uploadArea : ['radio', 'checkbox'].includes(role) && !laidOut(element)
       ? labels.find(laidOut) || element.closest('.ant-checkbox, .ant-radio, .el-checkbox, .el-radio') : element;
-    const row = element.closest('tr, [role="row"]');
-    const cell = element.closest('th, td, [role="columnheader"], [role="cell"], [role="gridcell"]');
-    const table = row && row.closest('table, [role="table"], [role="grid"]');
+    const row = element.closest(rowSelector);
+    const cell = element.closest(cellSelector);
+    const table = row && ownerOf(row);
     // 固定表头表格的表体中可能存在隐藏的副本表头，不作为第二个可操作入口。
     if (cell?.matches('th, [role="columnheader"]') && !laidOut(cell)) return [];
-    const cells = row ? Array.from(row.children).filter(item => item.matches('th, td, [role="cell"], [role="gridcell"]')) : [];
+    const cells = row ? cellsOf(row) : [];
     // 固定表头可能与表体分属两个 table；仅采用最近共同容器中列数一致且名称无冲突的表头。
     let headers = [];
     for (let scope = table; scope && !headers.length; scope = scope.parentElement) {
@@ -286,11 +317,7 @@ const PROBE_SCRIPT = `(() => {
         // 虚拟列表的可见选项与无障碍列表是兄弟节点，用组件面板内的列表编号关联原组合框。
         optionPanel: element.closest('[role="listbox"]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.querySelector('[role="listbox"][id]')?.id || element.closest('.ant-select-dropdown, .el-select-dropdown')?.id || undefined,
       } : {}),
-      ...(row && cell && table ? { tableRow: { table: tableElements.indexOf(table), row: Array.from(table.querySelectorAll('tr, [role="row"]')).indexOf(row), header: row.querySelectorAll('th, [role="columnheader"]').length > 0,
-        position: Array.from(table.querySelectorAll('tr, [role="row"]')).filter(item => item.closest('table, [role="table"], [role="grid"]') === table
-          && !item.matches('.ant-table-measure-row, [aria-hidden="true"]') && item.getBoundingClientRect().height > 0
-          && !item.querySelector('th, [role="columnheader"]') && item.querySelector('td, [role="cell"], [role="gridcell"]')
-          && !item.querySelector('[colspan]:not([colspan="1"])')).indexOf(row) + 1 } } : {}),
+      ...(row && cell && table ? { tableRow: rowInfo.get(row) } : {}),
       ...(type === 'file' ? { upload: {
         // 槽位根节点可能从容器替换为图片包装层，保留父路径和槽位次序而不绑定根标签名。
         scope: selectorOf(uploadScope || uploadArea || element).replace(/[a-z][a-z0-9-]*(:nth-child\\(\\d+\\))$/u, '*$1'),
@@ -377,7 +404,7 @@ const PROBE_SCRIPT = `(() => {
     }
   }
   // 显式返回截断标记，调用方据此避免把受限采样误认为完整页面内容。
-  return JSON.stringify({ text, rows, tabs, stepStates, tables, controls, scrolls, visualText, datePanelOpen: Array.from(document.querySelectorAll('.ant-picker-dropdown, .el-picker-panel, [role="dialog"][data-datepicker]')).some(displayed), textTruncated: fullText.length > text.length, rowsTruncated: allRows.length > rows.length });
+  return JSON.stringify({ text, rows, tabs, stepStates, tables, controls, scrolls, visualText, datePanelOpen: Array.from(document.querySelectorAll('.ant-picker-dropdown, .el-picker-panel, [role="dialog"][data-datepicker]')).some(displayed), textTruncated: fullText.length > text.length, rowsTruncated: partialTable || allRows.length > rows.length });
 })()`;
 
 // 仅识别可见的加载指示器；空列表文本本身不能用于判断加载状态。
@@ -751,7 +778,7 @@ export function createBrowserPort(
             const found = target(action.targetId, !action.direction);
             if (!action.direction) {
               if (!found.control) return agent.scrollIntoView(found.ref).trim();
-              return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.upload?.scope ?? found.ref)}); if (!element) throw new Error('滚动目标已变化'); element.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); return '已将目标滚入视野中央'; })()`).trim();
+              return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.upload?.scope ?? found.ref)}); if (!element) throw new Error('滚动目标已变化'); element.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); ${SYNC_HEADER} return '已将目标滚入视野中央'; })()`).trim();
             }
             if (!found.scroll || !found.control || !['up', 'down'].includes(action.direction)) throw new Error('目标不是已观测的可滚动下拉容器');
             return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.control.selector)}); if (!element) throw new Error('滚动容器已变化'); element.scrollBy({top: element.clientHeight * ${action.direction === 'up' ? '-0.8' : '0.8'}}); return '已滚动下拉容器'; })()`).trim();
@@ -766,14 +793,16 @@ export function createBrowserPort(
           const script = `(() => {
             const data = ${input};
             const clean = value => (value || '').trim().replace(/\\s+/g, ' ');
-            const table = document.querySelectorAll('table, [role="table"], [role="grid"]')[data.table];
+            ${TABLE_DOM}
+            const table = tableElements[data.table];
             if (!table) throw new Error('表格已变化');
-            const rows = Array.from(table.querySelectorAll('tr, [role="row"]')).filter(row => row.closest('table, [role="table"], [role="grid"]') === table);
-            const cellsOf = row => Array.from(row.children).filter(cell => cell.matches('th, td, [role="cell"], [role="gridcell"], [role="columnheader"]'));
+            const rows = rowsOf(table);
             const headers = rows.filter(row => { const cells = cellsOf(row); return cells.length && cells.every(cell => cell.matches('th, [role="columnheader"]')); });
             const row = rows[data.row];
             if (headers.length !== 1 || !row || JSON.stringify(cellsOf(headers[0]).map(cell => clean(cell.innerText))) !== JSON.stringify(data.headers) || JSON.stringify(cellsOf(row).map(cell => clean(cell.innerText))) !== JSON.stringify(data.cells)) throw new Error('表格内容已变化，需重新定位');
-            cellsOf(row)[data.column].scrollIntoView({block:'nearest', inline:'nearest'});
+            const element = cellsOf(row)[data.column];
+            element.scrollIntoView({block:'nearest', inline:'nearest', behavior:'instant'});
+            ${SYNC_HEADER}
             return '已滚动表格单元格';
           })()`;
           return agent.evaluate(script).trim();

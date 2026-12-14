@@ -118,7 +118,7 @@ export function describeObservation(observation: Observation, scope = '') {
       table: table.index, scope: '当前页面已渲染的数据行',
       columns: columns.map(index => ({ index, name: table.headers[index] })),
       totalRows: table.rowCount,
-      complete: table.rowCount !== undefined && table.rowCount === table.rows.length && !observation.capture.probeFailed,
+      complete: table.rowCount !== undefined && table.rowCount === table.rows.length && !observation.capture.rowsTruncated && !observation.capture.probeFailed,
       rows: table.rows.map(row => ({ row: row.index, cells: columns.map(index => row.cells[index]?.text) })),
     }];
   });
@@ -176,7 +176,7 @@ export function describeObservation(observation: Observation, scope = '') {
     capture: { ...observation.capture },
     tables: tables.map(table => ({
       table: table.index, totalRows: table.rowCount, dataRows: table.rows.map(row => row.index),
-      complete: table.rowCount !== undefined && table.rowCount === table.rows.length && !observation.capture.probeFailed,
+      complete: table.rowCount !== undefined && table.rowCount === table.rows.length && !observation.capture.rowsTruncated && !observation.capture.probeFailed,
     })),
     boxes: observation.targets.filter(item => item.role === 'checkbox' && item.tableRow).map(item => ({
       ...item.tableRow, checked: item.checked, disabled: item.disabled,
