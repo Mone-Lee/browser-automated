@@ -14,7 +14,7 @@ const IMAGE_URL = /https?:\/\/[^\s"“”'「」<>，、]+/gu;
 
 /** 与执行规则放在同一处，供草稿生成和审阅指引复用，区分允许的前端预期与已实现的执行句式。 */
 export const ASSERTION_GUIDANCE = `当前 Web run 支持的 Then 句式（继承 Then 的 And 使用相同规则）：
-- 页面正文与控件：Then 页面包含“原文”，Then 页面显示“查询”按钮，Then 页面存在“名称”元素，Then 页面至少有 3 个可交互元素。数量只统计已采集的可操作控件，不能替代业务记录数。
+- 页面正文与控件：Then 页面包含“原文”，Then 页面显示“查询”按钮，Then 页面存在“名称”元素。
 - 列表记录存在：Then 列表的“列名”列中存在内容为“原文值”的记录。列名、取值和对象范围必须来自原文，不得为套句式补造或丢失限定。
 - 步骤条激活：Then “步骤名称”步骤处于当前激活状态。例如原文“当前处于‘直播间商品设置’步骤”规范为 Then “直播间商品设置”步骤处于当前激活状态。核验同名步骤的当前状态标记；页面出现名称不等于激活，不得改成仅包含标题的断言。
 - 表格前 N 行：Then 当前查询结果表格中前3行数据行前的复选框均为勾选状态。数字使用原文指定的正整数，按数据行顺序逐行核验，排除表头，不限制后续行。不得用于“仅勾选前 N 行”。
@@ -102,8 +102,6 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     }
     const target = /^页面(?:显示|存在|出现|包含)“([^”]+)”(按钮|链接|元素)$/u.exec(text);
     if (target) return single('assertion', text, text, { rule: { type: 'target-present', name: target[1], role: target[2] === '按钮' ? 'button' : target[2] === '链接' ? 'link' : undefined } });
-    const count = /^页面至少有?\s*([1-9]\d*)\s*个可交互元素$/u.exec(text);
-    if (count) return single('assertion', text, text, { rule: { type: 'target-minimum', count: Number(count[1]) } });
     const body = /^页面(?:显示|包含|出现)“([^”]+)”$/u.exec(text);
     if (body) return single('assertion', text, text, { rule: { type: 'text-present', text: body[1] } });
     const rows = /^.*?“([^”]+)”列中存在.*?“([^”]+)”的记录$/u.exec(text);

@@ -53,12 +53,6 @@ function evaluateRule(rule: ConditionRule, observation: Observation): RuleOutcom
     case 'text-absent':
       if (text.includes(rule.text)) return verdict(false, `页面仍包含“${rule.text}”`, [textId]);
       return textProblem ? blocked(textProblem, [textId]) : verdict(true, `页面未包含“${rule.text}”`, [textId]);
-    case 'target-minimum': {
-      const controls = observation.targets.filter(item => item.visible && !item.disabled && ['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'spinbutton'].includes(item.role ?? ''));
-      const count = new Set(controls.map(item => item.ref)).size;
-      if (capture.probeFailed || (count < rule.count && targetsProblem)) return blocked('无法完整采集可交互控件', [targetsId]);
-      return verdict(count >= rule.count, count, [targetsId]);
-    }
     case 'target-present': {
       const found = observation.targets.filter(item => item.visible && (!rule.role || item.role === rule.role) && (item.control?.label ?? item.name).trim() === rule.name.trim());
       if (!found.length && (capture.probeFailed || matches(rule.role, rule.name).length)) return blocked('目标未进入视野或采集失败', [targetsId]);

@@ -50,8 +50,6 @@ export type ConditionRule =
   | { type: 'text-present'; text: string }
   | { type: 'text-absent'; text: string }
   | { type: 'url-contains'; value: string }
-  /** 可交互控件的最小数量，不能代替列表记录数。 */
-  | { type: 'target-minimum'; count: number }
   | { type: 'target-present'; role?: string; name: string }
   | { type: 'target-absent'; role?: string; name: string }
   /** 指定页签已处于选中状态；名称允许带动态数量后缀。 */
