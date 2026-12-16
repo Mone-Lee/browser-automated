@@ -16,21 +16,21 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline/promises';
 import { createBrowserAgent, type BrowserAgent, type BrowserAgentFactory } from '#browser-core/agent';
 import { createManagedBrowserSessions } from '#browser-core/managed-session';
-import type { AtomicAction, Observation, ObservationTarget, ObservedRow, TableView } from './types.js';
+import type { AtomicAction, Observation, ObservationTarget, ObservedRow, RowClick, TableView } from './types.js';
 import { normalizeDateInputValue } from '#browser-core/date-option';
 import { withImageUploadFiles } from './image-upload.js';
 import { EDIT_KEYS, PAGE_KEYS } from './step-rules.js';
 import { findUploadTarget, uploadPreviewIdentities } from './control-actions.js';
 
 export interface BrowserPort {
-  /** 采集一次观测；shotPath 给出时同时截图。 */
-  observe(id: string, shotPath?: string, visual?: boolean): Observation;
+  /** 采集页面和可选截图。按业务行点击时，在裁剪前查找指定列的全部匹配行。 */
+  observe(id: string, shotPath?: string, visual?: boolean, rowClick?: RowClick): Observation;
   /** 只读检查页面加载标识，不采集快照或截图；未识别到标识不代表业务条件成立。 */
   isLoading?(): boolean;
   /** 加载遮罩存在时仍检查登录中断，让执行器转入登录态回退，不能据此判定业务页面就绪。 */
   isLoginRequired?(): boolean;
-  /** 执行一个已通过门禁的动作，返回命令输出摘要。 */
-  act(action: AtomicAction, observation: Observation, timeoutMs?: number): string | Promise<string>;
+  /** 执行通过门禁的动作。业务行条件来自步骤原文，点击前须在浏览器中复核。 */
+  act(action: AtomicAction, observation: Observation, timeoutMs?: number, rowClick?: RowClick): string | Promise<string>;
   /** 暂停自动执行等待人工操作；返回 false 表示无法接管（无头模式或已取消）。 */
   handoff(message: string): Promise<boolean>;
   /** 在打开已确认入口前选择并加载登录态；按站点隔离运行会话。 */
@@ -185,6 +185,7 @@ const PROBE_SCRIPT = `(() => {
       position: atStart ? positions.get(row) : undefined, total: partial ? undefined : data.length }));
   }
   // 结构化快照要求单行表头和稳定的列对应关系，过滤行后仍保留原始行索引。
+  const rowClick = __ROW_CLICK__;
   const tables = tableElements.flatMap((table, index) => {
     if (!table.getClientRects().length) return [];
     const rows = rowsOf(table);
@@ -215,7 +216,14 @@ const PROBE_SCRIPT = `(() => {
       }
       return [{ index: rowIndex, cells: cells.map(cell => ({ text: clean(cell.innerText), visible: visible(cell), controls: Array.from(cell.querySelectorAll('button, a, [role="button"], [role="link"]')).map(control => ({ role: control.getAttribute('role') || (control.tagName === 'A' ? 'link' : 'button'), name: clean(control.getAttribute('aria-label') || control.innerText), visible: visible(control) })) })) }];
     });
-    return data.length ? [{ index, headers: headers.map(cell => clean(cell.innerText)), rowCount: data.length, rowsTruncated, rows: data.slice(0, 20) }] : [];
+    const names = headers.map(cell => clean(cell.innerText));
+    // 在裁剪前只保留指定列的命中行坐标，避免漏掉第 20 行以后的目标或重复值。
+    const column = rowClick ? names.indexOf(rowClick.column) : -1;
+    if (column >= 0 && (table.matches('[data-virtualized="true"]') || table.getAttribute('aria-rowcount') === '-1'
+      || Number(table.getAttribute('aria-rowcount')) > data.length + headerRows.length)) rowsTruncated = true;
+    const lookup = column < 0 ? undefined : { column, value: rowClick.value,
+      rows: data.filter(row => row.cells[column].text === rowClick.value).map(row => row.index) };
+    return data.length || lookup ? [{ index, headers: names, rowCount: data.length, rowsTruncated, lookup, rows: data.slice(0, 20) }] : [];
   });
 
   // 只读生成唯一结构路径；执行前重新采集并核对，避免复用已变化页面的路径。
@@ -548,10 +556,11 @@ export function createBrowserPort(
   const uploadRegions = new Map<string, ObservationTarget>();
   let uploadDocumentUrl: string | undefined;
   // 区域选择器仅来自上传前的实际探针；页面地址变化后丢弃，避免跨页面关联同一路径。
-  const probeScript = (visual = false) => {
+  const probeScript = (visual = false, rowClick?: RowClick) => {
     const url = agent.getUrl();
     if (url !== uploadDocumentUrl) { uploadRegions.clear(); uploadDocumentUrl = url; }
-    return PROBE_SCRIPT.replace('__VISUAL__', String(visual)).replace('__UPLOAD_REGIONS__', () => JSON.stringify([...uploadRegions.values()]));
+    const params = { __VISUAL__: visual, __UPLOAD_REGIONS__: [...uploadRegions.values()], __ROW_CLICK__: rowClick ?? null };
+    return PROBE_SCRIPT.replace(/__VISUAL__|__UPLOAD_REGIONS__|__ROW_CLICK__/gu, key => JSON.stringify(params[key as keyof typeof params]));
   };
   let origin: string | undefined;
   let savePath: string | undefined;
@@ -676,14 +685,14 @@ export function createBrowserPort(
     isLoginRequired() {
       return isLoginLikeSnapshot(JSON.parse(agent.evaluate('({ url: location.href, text: document.body ? document.body.innerText : "" })').trim()));
     },
-    observe(id, shotPath, visual = false) {
+    observe(id, shotPath, visual = false, rowClick) {
       const snapshot = agent.snapshotJson();
       const url = agent.getUrl();
       if (shotPath) agent.screenshot(shotPath);
       const parsedTargets = parseTargets(snapshot);
       let probe: ProbeResult = { text: '', rows: [], tabs: [], textTruncated: false, rowsTruncated: false };
       let probeError: string | undefined;
-      try { probe = parseProbeOutput(agent.evaluate(probeScript(visual))); } catch (error) {
+      try { probe = parseProbeOutput(agent.evaluate(probeScript(visual, rowClick))); } catch (error) {
         probeError = error instanceof Error ? error.message : String(error);
       }
       // 表单和表格行操作采用探针的实际控件信息，去除不带上下文的重复快照目标。
@@ -726,7 +735,7 @@ export function createBrowserPort(
       return observation;
     },
 
-    act(action, observation, timeoutMs = options.timeoutMs) {
+    act(action, observation, timeoutMs = options.timeoutMs, rowClick) {
       const target = (targetId: string, reveal = false): ObservationTarget => {
         const found = observation.targets.find(item => item.id === targetId);
         if (!found) throw new Error(`目标 ${targetId} 不在观测 ${observation.id} 中`);
@@ -748,7 +757,40 @@ export function createBrowserPort(
       };
       switch (action.type) {
         case 'open': return open(action.url);
-        case 'click': return agent.click(target(action.targetId).ref).trim();
+        case 'click': {
+          if (!rowClick) return agent.click(target(action.targetId).ref).trim();
+          const found = observation.targets.find(item => item.id === action.targetId);
+          if (!found?.tableRow || !found.control) throw new Error('缺少业务行点击目标的结构坐标');
+          // 将重新采集、身份核对和点击放在同一浏览器任务内，防止两条命令之间重排后误点同位置的记录。
+          const expected = {
+            url: observation.url, rowClick, row: found.tableRow, ref: found.ref, role: found.role,
+            name: found.name, field: found.control.field, href: found.href, value: found.value,
+          };
+          return agent.evaluate(`(() => {
+            const expected = ${JSON.stringify(expected)};
+            const probe = JSON.parse(${probeScript(false, rowClick)});
+            const columns = probe.tables.flatMap(table => table.headers.flatMap((name, index) =>
+              name === expected.rowClick.column ? [{ table, index }] : []));
+            const column = columns[0];
+            if (location.href !== expected.url || columns.length !== 1 || column.table.index !== expected.row.table
+              || column.table.rowsTruncated || column.table.lookup?.column !== column.index
+              || column.table.lookup.rows.length !== 1 || column.table.lookup.rows[0] !== expected.row.row) {
+              throw new Error('表格或业务记录已变化，停止点击');
+            }
+            const matches = probe.controls.filter(item => item.tableRow?.table === expected.row.table
+              && item.tableRow.row === expected.row.row && !item.tableRow.header && ['button', 'link'].includes(item.role)
+              && item.control.label.replace(/\\s+/gu, '') === expected.rowClick.label.replace(/\\s+/gu, ''));
+            const current = matches[0];
+            const element = document.querySelector(expected.ref);
+            if (matches.length !== 1 || current.ref !== expected.ref || current.name !== expected.name || current.role !== expected.role
+              || current.control.field !== expected.field || current.href !== expected.href || current.value !== expected.value
+              || !current.visible || current.disabled || current.busy || !element || element.matches(':disabled')) {
+              throw new Error('业务行内目标已变化或不可操作，停止点击');
+            }
+            element.click();
+            return '已点击指定业务记录的操作入口';
+          })()`).trim();
+        }
         case 'set-checked': {
           const found = target(action.targetId);
           if (!['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(found.role ?? '') || typeof found.checked !== 'boolean') throw new Error('目标缺少可核验的勾选状态');

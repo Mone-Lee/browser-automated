@@ -13,7 +13,7 @@ import type { ActionDecision, ActionRecord, AtomicAction, CheckResult, Condition
 import { aggregate, judgeConditions } from './verdict.js';
 import type { JudgeClient } from './typesafe-judge.js';
 import { JudgeUnavailableError } from './judge-errors.js';
-import { EDIT_KEYS, keyboardStep, optionPosition, PAGE_KEYS, requestedRowOf, ruleIntent, scopedClickTargets } from './step-rules.js';
+import { EDIT_KEYS, keyboardStep, optionPosition, PAGE_KEYS, requestedRowOf, rowClickOf, ruleIntent, scopedClickTargets } from './step-rules.js';
 
 /** 带继承后语义的步骤，And 的所属阶段由 run 计算，执行器不重新猜测。 */
 export interface SemanticStep extends FeatureStep {
@@ -265,7 +265,10 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
     return { error: '本步骤已点击过该名称的目标，请核验已选值或补充取证，不能再次点击已选值入口' };
   }
   const requestedRow = requestedRowOf(intent.source.original);
-  const scoped = scopedClickTargets(intent.source.original, latest.targets);
+  const scoped = scopedClickTargets(intent.source.original, latest)?.targets;
+  if (rowClickOf(intent.source.original) && !['click', 'scroll', 'wait'].includes(action.type)) {
+    return { error: '按业务列定位的步骤只允许点击指定行内目标', fatal: true };
+  }
   if (clickTarget && scoped && (latest.capture.probeFailed || latest.capture.targetsTruncated || scoped.length !== 1 || scoped[0] !== clickTarget)) {
     return { error: '指定行或字段内无法唯一确认原文点击目标', fatal: true };
   }
@@ -421,6 +424,7 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
 /** 执行一个步骤，返回带来源行号、动作链和检查结果的 StepResult；任何异常都转成 BLOCKED。 */
 export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Promise<StepResult> {
   const source: StepIntent['source'] = { file: ctx.file, scenario: ctx.scenario, line: step.line, original: `${step.keyword} ${step.text}` };
+  const rowClick = step.semantic === 'When' ? rowClickOf(step.text) : undefined;
   const pendingInput = ctx.pendingInput;
   ctx.pendingInput = undefined;
   const progress = ctx.progress ?? (() => undefined);
@@ -520,7 +524,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
     if (polls) ctx.trace(`page-loading-wait durationMs=${Date.now() - loadingStarted} polls=${polls}`);
     const id = `o${++ctx.counters.observation}`;
     const shot = join(ctx.shotsDir, `${String(ctx.counters.observation).padStart(2, '0')}.png`);
-    const observation = ctx.port.observe(id, shot, visualObservation);
+    const observation = ctx.port.observe(id, shot, visualObservation, rowClick ?? undefined);
     attachActions(observation);
     if (ctx.navigationHistory?.length) observation.evidence.push({ id: `${id}-navigation`, kind: 'page', source: 'navigation-history', actual: [...ctx.navigationHistory] });
     ctx.observations.set(id, observation);
@@ -548,6 +552,10 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
     }
     // 只识别生成器的标准纯入口句式；混合登录或数据前提仍交给当前 Agent 解释。
     const pureEntry = Boolean(entry && /^本次访问地址为\s*["“]https?:\/\/[^"”]+["”]\s*$/u.test(step.text));
+    // 不完整的业务行条件不能退回普通点击，即使当前页面只有一个同名按钮。
+    if (rowClick === null) {
+      return finish('BLOCKED', '无法解析业务行定位条件，请使用：在商品编码为“SPU002”的行点击“删除”');
+    }
     const ruled = pureEntry ? undefined : ruleIntent(step.semantic, step.text);
     if (!ctx.model && !pureEntry && !ruled) return finish('BLOCKED', '无法按规则解释该步骤，请改写为支持的句式（输入、选择、切换、勾选、图片上传、点击、受限按键、页面文本、控件或表格断言）');
     const intentKey = JSON.stringify([step.semantic, step.text, Boolean(entry)]);
@@ -864,7 +872,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         const actionNames: Record<AtomicAction['type'], string> = { open: '打开页面', click: '点击', fill: '填写输入框', press: '按键', scroll: '滚动', wait: '等待页面变化', upload: '上传图片', 'fill-date': '填写日期', 'select-option': '选择下拉选项', 'set-checked': '设置勾选状态' };
         if (decision === controlDecision && decision.action.type === 'wait') progress(decision.reason);
         progress(`执行动作 ${usedActions() + 1}/${ctx.limits.maxActions}：${actionNames[decision.action.type]}`);
-        try { outcome = await ctx.port.act(decision.action, latest, remaining()); } catch (error) {
+        try { outcome = await ctx.port.act(decision.action, latest, remaining(), rowClick); } catch (error) {
           // 命令失败不盲目重放，重新观测后由模型根据实际状态决定。
           outcome = `error: ${error instanceof Error ? error.message : String(error)}`;
         }
@@ -893,6 +901,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         }
         attachActions(latest);
         ctx.trace(`act ${JSON.stringify(redact(decision))}${target ? ` target=${target.role ?? ''}"${target.name}"(${target.ref})` : ''} -> ${outcome.slice(0, 2000)}`);
+        if (rowClick && decision.action.type === 'click' && outcome.startsWith('error:')) return finish('BLOCKED', outcome.slice(6).trim());
         // 比较稳定的页面内容而非观测编号和引用，连续无变化时停止重复滚动或点击。
         const unchanged = observationProgressKey(previous) === observationProgressKey(latest);
         noProgress = unchanged ? noProgress + 1 : 0;

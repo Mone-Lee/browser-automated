@@ -4,7 +4,7 @@ import { choice, image, TypeSafeClient } from '@typesafe-ai/sdk';
 import sharp from 'sharp';
 import { extractUploadUrls } from './control-actions.js';
 import { describeObservation, matchesNavigationTarget } from './model.js';
-import { fillValueOf, keyboardStep, scopedClickTargets } from './step-rules.js';
+import { fillValueOf, keyboardStep, rowClickOf, scopedClickTargets } from './step-rules.js';
 import { createTypeSafeFetch } from './typesafe-transport.js';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, StepCondition, StepIntent } from './types.js';
 
@@ -168,14 +168,15 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
           ? { agent: '需要填写具体值、业务写入、多义目标、登录接管或复杂推理，交给当前 Agent' }
           : { blocked: '当前页面无法唯一确定本步要操作的目标，或缺少原文依据，停止并说明' }),
       };
-      const scoped = scopedClickTargets(text, observation.targets);
+      const scoped = scopedClickTargets(text, observation)?.targets;
+      const rowClick = rowClickOf(text);
       const candidates = scoped ?? observation.targets;
       const described = describeObservation(scoped ? { ...observation, targets: scoped } : observation, text);
       const done = (type: string) => history.some(item => item.decision.kind === 'act' && item.decision.action.type === type && !item.outcome.startsWith('error:'));
       const when = intent.semantic === 'When';
       const fillValue = when ? fillValueOf(text) : undefined;
-      const urls = when && /上传|\bupload\b/iu.test(text) ? extractUploadUrls(text) : [];
-      const wantsEnter = when && /按\s*(?:Enter|回车)|按下\s*(?:Enter|回车)/iu.test(text);
+      const urls = when && !rowClick && /上传|\bupload\b/iu.test(text) ? extractUploadUrls(text) : [];
+      const wantsEnter = when && !rowClick && /按\s*(?:Enter|回车)|按下\s*(?:Enter|回车)/iu.test(text);
       // 图片素材及写入依据在有 Agent 兜底时仍由其决策，避免将已有预览误当作本步已执行上传。
       if (agentFallback && when && /上传|\bupload\b/iu.test(text)) return undefined;
       const needsAction = (when && /点击|单击|双击|\bclick\b/iu.test(text) && !done('click'))
@@ -198,7 +199,7 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
           if (history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'click'
             && !item.outcome.startsWith('error:') && item.target?.name.replace(/\s+/gu, '') === originalTarget.name.replace(/\s+/gu, ''))) continue;
           // 数量来自描述裁剪前的已采集目标；原始采集是否完整仍由 sourceCapture 单独说明。
-          options[target.id] = `点击 ${role}「${target.name}」${target.field ? `（字段：${target.field}）` : ''}（指定范围内裁剪前已采集的同角色同名可见目标数：1）`;
+          options[target.id] = `点击 ${role}「${target.name}」${target.field ? `（字段：${target.field}）` : ''}${rowClick ? `（已精确匹配唯一记录：${rowClick.column}为“${rowClick.value}”）` : ''}（指定范围内裁剪前已采集的同角色同名可见目标数：1）`;
         }
         // 填写值与上传地址只来自原文，选择方只决定落在哪个控件。
         if (fillValue !== undefined && !done('fill')) {

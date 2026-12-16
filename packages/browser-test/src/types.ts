@@ -254,12 +254,21 @@ export interface ObservedRow {
   cells: string[];
 }
 
+/** 业务行点击只接受原文指定的列、完整单元格值和操作名称，不根据行序猜测记录。 */
+export interface RowClick {
+  column: string;
+  value: string;
+  label: string;
+}
+
 /** 可按列对应的表格快照。保留采集时的原始索引，供滚动前重新定位并核对内容。 */
 export interface TableView {
   /** 从 0 开始的表格索引。过滤掉结构不明确的表格后，编号可能不连续。 */
   index: number;
   /** 按列顺序排列的表头文本，空表头也保留位置。 */
   headers: string[];
+  /** 按本步指定列在快照裁剪前精确查找，保留结构行索引；仍须检查本表是否存在缺行。 */
+  lookup?: { column: number; value: string; rows: number[] };
   /** 裁剪前符合结构要求的已渲染数据行数，可能只覆盖虚拟表体的一部分，不代表跨页总数。 */
   rowCount?: number;
   /** 本表是否可能因虚拟渲染或行结构不匹配而缺行。旧观测缺失时沿用页面标记，快照裁剪另按行数判断。 */

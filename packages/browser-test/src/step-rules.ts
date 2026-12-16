@@ -5,7 +5,7 @@
  * 后续业务结果由独立断言核验。
  */
 import { normalizeDateInputValue } from '#browser-core/date-option';
-import type { ObservationTarget, StepIntent } from './types.js';
+import type { Observation, ObservationTarget, RowClick, StepIntent, TableView } from './types.js';
 
 type Interpretation = Pick<StepIntent, 'kind' | 'scope' | 'conditions'>;
 
@@ -42,8 +42,41 @@ export function requestedRowOf(text: string): number | undefined {
   return /^([一二两三四五六七八九]?十[一二三四五六七八九]?)$/u.test(token) ? (tens ? digit(tens) : 1) * 10 + (units ? digit(units) : 0) : -1;
 }
 
-/** 只有明确指名字段或行的点击才缩小范围，不能把页面区域名称当作已确认字段。 */
-export function scopedClickTargets(text: string, targets: ObservationTarget[]): ObservationTarget[] | undefined {
+/** 未限定业务行时返回 undefined，写了行条件但句式不受支持时返回 null，防止退回全页面操作。 */
+export function rowClickOf(raw: string): RowClick | null | undefined {
+  const text = raw.replace(/^(?:When|And)\s+/u, '').trim();
+  const match = /^在(?:“([^“”]+)”|([^“”]+?))为“([^“”]+)”的行点击“([^“”]+)”$/u.exec(text);
+  if (!match) {
+    const description = text.replace(/“[^”]*”/gu, '');
+    return /^在.*(?:为.*行|的行).*?(?:点击|勾选|输入|填写|选择|切换)/u.test(description) ? null : undefined;
+  }
+  const column = (match[1] ?? match[2]).trim().replace(/\s+/gu, ' ');
+  const value = match[3].trim().replace(/\s+/gu, ' ');
+  const label = match[4].trim();
+  return column && value && label ? { column, value, label } : null;
+}
+
+/** 行号、字段和业务行共用同一组点击候选。已指定范围但无法确认时保留空集合和具体原因。 */
+export function scopedClickTargets(text: string, observation: Observation): { targets: ObservationTarget[]; error?: string } | undefined {
+  const { targets, capture } = observation;
+  const lookup = rowClickOf(text);
+  if (lookup === null) return { targets: [], error: '业务行限定句式不受支持' };
+  if (lookup) {
+    const tables = observation.evidence.find(item => item.source === 'table-structure')?.actual as TableView[] | undefined;
+    if (capture.probeFailed || capture.targetsTruncated || !tables?.length) return { targets: [], error: '无法完整采集表格结构或行内控件' };
+    const columns = tables.flatMap(table => table.headers.flatMap((header, column) =>
+      header.trim() === lookup.column ? [{ table, column }] : []));
+    if (columns.length !== 1) return { targets: [], error: `无法唯一定位“${lookup.column}”列` };
+    const { table, column } = columns[0];
+    // 旧观测没有按列查找结果时，只有完整保留所有数据行才可在宿主侧匹配。
+    const rows = table.lookup?.column === column && table.lookup.value === lookup.value ? table.lookup.rows
+      : table.rowCount === table.rows.length ? table.rows.filter(row => row.cells[column]?.text.trim() === lookup.value).map(row => row.index) : undefined;
+    if ((table.rowsTruncated ?? capture.rowsTruncated) || !rows) return { targets: [], error: '表格采集不完整，无法确认业务记录唯一性' };
+    if (rows.length !== 1) return { targets: [], error: `“${lookup.column}”为“${lookup.value}”的记录有 ${rows.length} 条，无法唯一定位` };
+    const matches = targets.filter(item => item.tableRow?.table === table.index && item.tableRow.row === rows[0] && !item.tableRow.header
+      && ['button', 'link'].includes(item.role ?? '') && (item.control?.label ?? item.name).replace(/\s+/gu, '') === lookup.label.replace(/\s+/gu, ''));
+    return matches.length === 1 ? { targets: matches } : { targets: [], error: `目标行内无法唯一定位“${lookup.label}”按钮或链接` };
+  }
   const click = /点击“([^”]+)”/u.exec(text);
   if (!click) return undefined;
   const row = requestedRowOf(text);
@@ -51,10 +84,11 @@ export function scopedClickTargets(text: string, targets: ObservationTarget[]): 
   const label = nested?.[2] ?? click[1];
   const field = nested?.[1] ?? /“([^”]+)”(?:字段|列|中|内|下|的|，|\s)*$/u.exec(text.slice(0, click.index))?.[1];
   if (row === undefined && !field) return undefined;
-  return targets.filter(item => (row === undefined || item.tableRow?.position === row)
+  const matches = targets.filter(item => (row === undefined || item.tableRow?.position === row)
     && (!field || item.control?.field?.replace(/^[*＊\s]+|[：:\s]+$/gu, '') === field)
     && ['button', 'link', 'menuitem', 'tab', 'combobox', 'treeitem', 'option'].includes(item.role ?? '')
     && [label, field && field + ' / ' + label].some(name => name && name.replace(/\s+/gu, '') === (item.control?.label ?? item.name).replace(/\s+/gu, '')));
+  return { targets: matches };
 }
 
 /** 只开放页面导航键及输入框内的受限编辑键，浏览器快捷键和隐式提交不在此处授权。 */
@@ -107,9 +141,11 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     const rows = /^.*?“([^”]+)”列中存在.*?“([^”]+)”的记录$/u.exec(text);
     return rows ? single('assertion', text, text, { rule: { type: 'rows-exist', column: rows[1], text: rows[2] } }) : undefined;
   }
+  const rowClick = rowClickOf(text);
+  if (rowClick === null) return undefined;
   const keyboard = keyboardStep(text);
   if (keyboard) return single('interaction', text, text + '后，页面、焦点、选区或输入内容发生对应变化');
-  if (/^(?:(?:在|表格第).{1,80}?)?点击/u.test(text)) {
+  if (rowClick || /^(?:(?:在|表格第).{1,80}?)?点击/u.test(text)) {
     if (/点击“(?:下一步|继续下一步|进入下一步|next)”/iu.test(text)) return single('interaction', text, '已进入下一步，地址、当前步骤或对应页面内容已切换');
     return single('interaction', text, `${text}后，页面或区域已有对应响应（面板、选项状态或页面内容发生变化）`);
   }

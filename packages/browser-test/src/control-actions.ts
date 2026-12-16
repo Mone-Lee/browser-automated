@@ -85,7 +85,7 @@ export function verifyControlCondition(intent: StepIntent, observation: Observat
   return [{ conditionId: condition.id, by: 'rule', status: passed ? 'PASS' : 'BLOCKED', actual: target, evidenceIds: [`${observation.id}-targets`] }];
 }
 
-/** 把明确的日期、选择和勾选步骤转成单次动作；语义或范围不明确时交回 Agent，不扩大对象范围。 */
+/** 校验限定范围的点击，并把明确的日期、选择和勾选步骤转成单次动作；语义或范围不明确时交回 Agent，不扩大对象范围。 */
 export function planControlAction(intent: StepIntent, observation: Observation, history: ActionRecord[], pendingInput?: PendingInput): ActionDecision | undefined {
   if (intent.semantic !== 'When') return undefined;
   const text = intent.source.original;
@@ -95,8 +95,10 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
   const write = (expected: string) => ({ sourceText: text, expected });
   const quotes = [...text.matchAll(/[「“"]([^」”"]+)[」”"]/gu)].map(match => match[1]);
   const targets = observation.targets.filter(item => item.visible);
-  const scoped = scopedClickTargets(text, observation.targets);
+  const scope = scopedClickTargets(text, observation);
+  const scoped = scope?.targets;
   if (scoped && history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'click' && !item.outcome.startsWith('error:'))) return check();
+  if (scope?.error) return blocked(scope.error);
   const requestedRow = requestedRowOf(text);
   if (requestedRow !== undefined && (requestedRow < 1 || !Number.isSafeInteger(requestedRow) || observation.capture.probeFailed
     || observation.capture.targetsTruncated || new Set(observation.targets.flatMap(item => item.tableRow?.position === requestedRow ? [item.tableRow.table] : [])).size > 1)) {
