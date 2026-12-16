@@ -110,6 +110,9 @@ export function describeObservation(observation: Observation, scope = '') {
   const selectionScope = /复选框|勾选/u.test(scope);
   // 只投影原文明确指名的列；列名不明确时保留原有观测，不能凭关键词猜测业务列。
   const tables = (evidence('table-structure') as TableView[] | undefined) ?? [];
+  // 通用行按整页裁剪，结构化行按表独立采集。旧观测没有单表标记时仍按页面状态保守判断。
+  const isTableComplete = (table: TableView) => !observation.capture.probeFailed
+    && !(table.rowsTruncated ?? observation.capture.rowsTruncated) && table.rowCount === table.rows.length;
   const tableProjection = tables.flatMap(table => {
     const requested = table.headers.flatMap((header, index) => header.trim() && scope.includes(header.trim()) ? [index] : []);
     if (!selectionScope && !requested.length) return [];
@@ -117,8 +120,9 @@ export function describeObservation(observation: Observation, scope = '') {
     return [{
       table: table.index, scope: '当前页面已渲染的数据行',
       columns: columns.map(index => ({ index, name: table.headers[index] })),
+      // 例如虚拟表体只挂载了 20 行，即使这 20 行全部保留，也不能据此证明“全部”或“不存在”。
       totalRows: table.rowCount,
-      complete: table.rowCount !== undefined && table.rowCount === table.rows.length && !observation.capture.rowsTruncated && !observation.capture.probeFailed,
+      complete: isTableComplete(table),
       rows: table.rows.map(row => ({ row: row.index, cells: columns.map(index => row.cells[index]?.text) })),
     }];
   });
@@ -172,11 +176,12 @@ export function describeObservation(observation: Observation, scope = '') {
   let pageText = joinLines(keptLines);
   const tableRows = rows.slice(0, 12);
   const capture = { ...observation.capture, textTruncated: observation.capture.textTruncated || keptLines.length < lines.length, rowsTruncated: observation.capture.rowsTruncated || rows.length > tableRows.length };
+  // 勾选证据独立取自原始观测。按表判断行覆盖范围，复选框本身是否被裁剪另看目标截断标记。
   const tableSelection = selectionScope ? {
     capture: { ...observation.capture },
     tables: tables.map(table => ({
       table: table.index, totalRows: table.rowCount, dataRows: table.rows.map(row => row.index),
-      complete: table.rowCount !== undefined && table.rowCount === table.rows.length && !observation.capture.rowsTruncated && !observation.capture.probeFailed,
+      complete: isTableComplete(table),
     })),
     boxes: observation.targets.filter(item => item.role === 'checkbox' && item.tableRow).map(item => ({
       ...item.tableRow, checked: item.checked, disabled: item.disabled,

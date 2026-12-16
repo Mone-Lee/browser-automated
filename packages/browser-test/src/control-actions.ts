@@ -196,7 +196,8 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     }
     const boxes = observation.targets.filter(item => item.role === 'checkbox' && item.tableRow && !item.tableRow.header);
     const tables = [...new Set(boxes.map(item => item.tableRow!.table))];
-    if (tables.length !== 1 || observation.capture.probeFailed || observation.capture.rowsTruncated || observation.capture.targetsTruncated) return blocked('表格勾选范围不唯一或采集不完整');
+    // 本表是否完整由下方逐行核对的表体总数确认，其他表格缺行不影响本组复选框。
+    if (tables.length !== 1 || observation.capture.probeFailed || observation.capture.targetsTruncated) return blocked('表格勾选范围不唯一或采集不完整');
     const rows = boxes.sort((a, b) => a.tableRow!.row - b.tableRow!.row);
     if (!rows.length || new Set(rows.map(item => item.tableRow!.row)).size !== rows.length) return blocked('数据行复选框缺失或一行存在多个候选');
     const count = bulk ? Number(bulk[1]) : rows.length;

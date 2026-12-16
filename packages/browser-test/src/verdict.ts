@@ -12,7 +12,7 @@
 import { JudgeUnavailableError } from './judge-errors.js';
 import type { JudgeClient } from './typesafe-judge.js';
 import { describeObservation, type ModelClient } from './model.js';
-import type { CheckResult, ConditionRule, Observation, StepCondition, StepIntent, Verdict } from './types.js';
+import type { CheckResult, ConditionRule, Observation, ObservedRow, StepCondition, StepIntent, TableView, Verdict } from './types.js';
 
 type RuleOutcome = Omit<CheckResult, 'conditionId' | 'by'>;
 type Trace = (line: string) => void;
@@ -32,7 +32,7 @@ function matchesTabName(actual: string, expected: string): boolean {
 /** 执行单条确定性规则；“存在/包含”可由已采集内容直接证明，“不存在/全部”必须确认采集成功且未被截断。 */
 function evaluateRule(rule: ConditionRule, observation: Observation): RuleOutcome {
   const text = String(observation.evidence.find(item => item.source === 'body-text')?.actual ?? '');
-  const rows = (observation.evidence.find(item => item.source === 'table-rows')?.actual ?? []) as Array<{ header: boolean; cells: string[] }>;
+  const rows = (observation.evidence.find(item => item.source === 'table-rows')?.actual ?? []) as ObservedRow[];
   const tabs = (observation.evidence.find(item => item.source === 'tab-states')?.actual ?? []) as Array<{ name: string; selected: boolean }>;
   const { capture } = observation;
   const textId = `${observation.id}-text`;
@@ -72,7 +72,7 @@ function evaluateRule(rule: ConditionRule, observation: Observation): RuleOutcom
     }
     case 'first-rows-checked': {
       const evidenceIds = [targetsId];
-      if (capture.probeFailed || capture.rowsTruncated || capture.targetsTruncated) return blocked('表格或复选框采集不完整', evidenceIds);
+      if (capture.probeFailed || capture.targetsTruncated) return blocked('表格或复选框采集不完整', evidenceIds);
       const boxes = observation.targets.filter(item => item.role === 'checkbox' && item.tableRow && !item.tableRow.header);
       if (new Set(boxes.map(item => item.tableRow!.table)).size !== 1) return blocked('无法唯一确定含行复选框的结果表格', evidenceIds);
       // 固定表头可能与表体分离，以表体的数据行次序为准，不能取前几个已采集的复选框代替。
@@ -90,10 +90,39 @@ function evaluateRule(rule: ConditionRule, observation: Observation): RuleOutcom
     }
     case 'rows-exist':
     case 'rows-all-contain': {
-      const headers = rows.filter(row => row.header);
-      const dataRows = rows.filter(row => !row.header && row.cells.some(cell => cell));
-      const evidenceIds = [`${observation.id}-rows`];
+      let evidenceIds = [`${observation.id}-rows`];
       if (capture.probeFailed) return blocked('表格采集失败，无法判定', evidenceIds);
+      let scopedRows = rows;
+      let truncated = capture.rowsTruncated;
+      // 仅在列名能唯一关联表格时缩小范围，避免同一列位置的其他表格数据参与断言。
+      if (rule.column !== undefined) {
+        const structure = observation.evidence.find(item => item.source === 'table-structure');
+        const column = rule.column.trim();
+        const candidates = (structure?.actual as TableView[] | undefined)?.filter(table => table.headers.some(name => name.trim() === column)) ?? [];
+        const matchingHeaders = rows.filter(row => row.header && row.cells.some(cell => cell.trim() === column));
+        const table = candidates[0];
+        const headerTable = matchingHeaders[0]?.table;
+        if (candidates.length > 1 || matchingHeaders.length > 1 || (table && headerTable !== undefined && table.index !== headerTable)) {
+          return blocked('多个表格包含同名列，无法确认目标表格', structure ? [...evidenceIds, structure.id] : evidenceIds);
+        }
+        if (table && structure) {
+          const local = rows.filter(row => row.table === table.index);
+          const count = local.filter(row => !row.header && row.cells.some(Boolean)).length;
+          // 通用行可能比单表快照保留更多数据，也可能因前面的长表耗尽整页额度。选取覆盖更广的一份。
+          const useLocal = count > table.rows.length && count <= (table.rowCount ?? table.rows.length);
+          scopedRows = useLocal ? local : [
+            { header: true, cells: table.headers },
+            ...table.rows.map(row => ({ header: false, cells: row.cells.map(cell => cell.text) })),
+          ];
+          evidenceIds = useLocal ? [...evidenceIds, structure.id] : [structure.id];
+          truncated = (table.rowsTruncated ?? capture.rowsTruncated) || table.rowCount !== (useLocal ? count : table.rows.length);
+        } else if (headerTable !== undefined && rows.some(row => row.table !== headerTable && row.header)) {
+          // 空表或复杂表头可能没有结构化快照，不能借用其他表格的数据行。
+          scopedRows = rows.filter(row => row.table === headerTable);
+        }
+      }
+      const headers = scopedRows.filter(row => row.header);
+      const dataRows = scopedRows.filter(row => !row.header && row.cells.some(cell => cell));
       // 没有数据行时不能以空集通过。
       if (!dataRows.length) return blocked('没有可判定的数据行', evidenceIds);
       // 空列表占位行通常用一个跨列单元格；列结构不对应时，不把它当成业务记录或静默跳过。
@@ -101,7 +130,7 @@ function evaluateRule(rule: ConditionRule, observation: Observation): RuleOutcom
       let columnIndex: number | undefined;
       if (rule.column !== undefined) {
         const indexes = headers.flatMap(row => row.cells.flatMap((cell, index) => cell.trim() === rule.column!.trim() ? [index] : []));
-        if (!indexes.length || new Set(indexes).size !== 1 || rows.some(row => row.header && row.cells.filter(cell => cell.trim() === rule.column!.trim()).length > 1)) return blocked(`无法唯一定位表格列“${rule.column}”`, evidenceIds);
+        if (!indexes.length || new Set(indexes).size !== 1 || headers.some(row => row.cells.filter(cell => cell.trim() === rule.column!.trim()).length > 1)) return blocked(`无法唯一定位表格列“${rule.column}”`, evidenceIds);
         columnIndex = indexes[0];
         if (dataRows.some(row => row.cells.length <= columnIndex!)) return blocked('数据行与表头列无法对应', evidenceIds);
       }
@@ -112,13 +141,13 @@ function evaluateRule(rule: ConditionRule, observation: Observation): RuleOutcom
       if (rule.type === 'rows-exist') {
         const found = matches.findIndex(Boolean);
         if (found >= 0) return verdict(true, { 数据行: found + 1, 内容: dataRows[found].cells }, evidenceIds);
-        if (capture.rowsTruncated) return blocked('表格行数已截断，无法判定是否存在匹配记录', evidenceIds);
+        if (truncated) return blocked('表格行数已截断，无法判定是否存在匹配记录', evidenceIds);
         return verdict(false, '当前表格没有匹配的数据行', evidenceIds);
       }
       const missing = dataRows.map((row, index) => ({ row: index + 1, cells: row.cells })).filter((_, index) => !matches[index]);
       if (missing.length) return verdict(false, { 缺少: rule.text, 数据行: missing }, evidenceIds);
       // 行数被截断时，已采集的行全部满足不代表整张表满足。
-      if (capture.rowsTruncated) return blocked('表格行数已截断，未覆盖全部数据行，无法判定', evidenceIds);
+      if (truncated) return blocked('表格行数已截断，未覆盖全部数据行，无法判定', evidenceIds);
       return verdict(true, `${dataRows.length} 行${rule.column ? `的“${rule.column}”列均为` : '均包含'}“${rule.text}”`, evidenceIds);
     }
   }

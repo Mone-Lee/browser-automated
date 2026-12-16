@@ -354,8 +354,9 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
       if (decision.write) {
         // 原文明示按行序勾选时，以唯一表格中的实际行号定位，允许行文本相同。
         const orderedRow = action.type === 'set-checked' && target.tableRow && /前\s*\d+\s*(?:条|行|个)|全选|全部/u.test(intent.source.original)
-          && !latest.capture.probeFailed && !latest.capture.rowsTruncated && !latest.capture.targetsTruncated
-          && new Set(latest.targets.flatMap(item => item.tableRow ? [item.tableRow.table] : [])).size === 1;
+          && !latest.capture.probeFailed && !latest.capture.targetsTruncated && target.tableRow.total !== undefined
+          && target.role === 'checkbox' && latest.targets.every(item => item.role !== 'checkbox' || !item.tableRow
+            || item.tableRow.header !== target.tableRow!.header || item.tableRow.table === target.tableRow!.table);
         // 同名选项只在唯一展开的所属组合框面板内比较，其他字段的同名值不能制造歧义。
         const optionPanel = target.role === 'option' && target.optionPanel
           && latest.targets.filter(item => item.visible && item.selection?.expanded && item.selection.panel === target.optionPanel).length === 1

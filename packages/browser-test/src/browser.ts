@@ -16,7 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline/promises';
 import { createBrowserAgent, type BrowserAgent, type BrowserAgentFactory } from '#browser-core/agent';
 import { createManagedBrowserSessions } from '#browser-core/managed-session';
-import type { AtomicAction, Observation, ObservationTarget, TableView } from './types.js';
+import type { AtomicAction, Observation, ObservationTarget, ObservedRow, TableView } from './types.js';
 import { normalizeDateInputValue } from '#browser-core/date-option';
 import { withImageUploadFiles } from './image-upload.js';
 import { EDIT_KEYS, PAGE_KEYS } from './step-rules.js';
@@ -59,31 +59,71 @@ export interface BrowserPortOptions {
   noState?: boolean;
 }
 
+/** 一次页面探针的采集结果。通用行保留基础文本，结构化表格提供可复核的行列坐标。 */
 interface ProbeResult {
+  /** 按长度上限截取的页面正文。 */
   text: string;
-  /** 可见弹窗正文独立采集，避免被背景长列表挤出判定输入。 */
-  dialogs?: Array<{ text: string; truncated: boolean }>;
-  rows: Array<{ header: boolean; cells: string[] }>;
-  tabs: Array<{ name: string; selected: boolean }>;
+  /** 独立采集可见弹窗，避免正文被背景长列表挤出。 */
+  dialogs?: Array<{
+    /** 单个弹窗的正文摘要。 */
+    text: string;
+    /** 该弹窗的正文是否超过摘要上限。 */
+    truncated: boolean;
+  }>;
+  /** 按页面顺序采集的通用行，可包含未能归属到结构化表格的行。 */
+  rows: ObservedRow[];
+  /** 页签和可见单选分段控件共用的状态证据。 */
+  tabs: Array<{
+    /** 页签标题或单选控件的关联标签。 */
+    name: string;
+    /** 控件是否处于选中状态。 */
+    selected: boolean;
+  }>;
+  /** 页面正文是否超过采集上限。 */
   textTruncated: boolean;
+  /** 通用行超过上限或任一虚拟表体可能仅渲染局部时置为真，影响整页的完整性判断。 */
   rowsTruncated: boolean;
+  /** 能按表头匹配数据列的表格快照，各表独立限制保留行数。 */
   tables?: TableView[];
-  /** 表单值、单选标签及表格行操作的实际定位信息。 */
-  controls?: Array<Omit<ObservationTarget, 'id'> & { snapshotName?: string }>;
-  /** 记录滚动容器的位置，区分正常滚动和对静止页面的重复动作。 */
-  scrolls?: Array<{ index: number; top: number; left: number }>;
-  /** 文本节点是否完整落在视口及所有裁剪容器内，仅用于排除截图未覆盖目标的情况。 */
-  visualText?: Array<{ text: string; visible: boolean }>;
+  /** 由探针定位的控件，合并浏览器快照后再分配目标编号。 */
+  controls?: Array<Omit<ObservationTarget, 'id'> & {
+    /** 包含图标无障碍名称的按钮文本，仅用于识别同一按钮的快照副本。 */
+    snapshotName?: string;
+  }>;
+  /** 仅记录滚动偏移非零的元素，用于判断滚动是否生效。 */
+  scrolls?: Array<{
+    /** 元素在本次页面全部元素中的顺序索引，从 0 开始。 */
+    index: number;
+    /** 纵向滚动偏移量，单位为像素。 */
+    top: number;
+    /** 横向滚动偏移量，单位为像素。 */
+    left: number;
+  }>;
+  /** 视觉判定时采集的短文本及截图覆盖情况。 */
+  visualText?: Array<{
+    /** 文本节点的内容。 */
+    text: string;
+    /** 文本是否完整落在视口和各级裁剪容器内。 */
+    visible: boolean;
+  }>;
   /** 日期面板是否仍可见，区分输入临时值与已完成选择。 */
   datePanelOpen?: boolean;
-  /** 步骤条的当前状态来自组件标记；未识别到状态时不推定为未激活。 */
-  stepStates?: Array<{ name: string; current?: boolean; visible: boolean }>;
+  /** 步骤条的状态证据，标题出现本身不能证明步骤已激活。 */
+  stepStates?: Array<{
+    /** 步骤标题，缺失时取无障碍标签或步骤正文。 */
+    name: string;
+    /** 是否为当前步骤，未识别到状态时省略。 */
+    current?: boolean;
+    /** 步骤节点是否处于显示状态。 */
+    visible: boolean;
+  }>;
 }
 
 const TEXT_LIMIT = 20_000;
 const ROW_LIMIT = 200;
 
-// 采集与滚动共用相同的行列顺序。虚拟表的独立表头、表体按最近的组件根节点归并。
+// 采集与滚动共用一套行列索引。虚拟表头使用独立表格，表体可能由普通容器模拟行和单元格。
+// 以虚拟组件根节点归并两者，避免内部表头单独占用表格编号。
 const TABLE_DOM = `
   const rowSelector = 'tr, [role="row"], .ant-table-tbody-virtual-holder-inner .ant-table-row';
   const cellSelector = 'th, td, [role="cell"], [role="gridcell"], [role="columnheader"], .ant-table-row > .ant-table-cell';
@@ -93,7 +133,7 @@ const TABLE_DOM = `
   const cellsOf = row => Array.from(row.children).filter(cell => cell.matches(cellSelector));
 `;
 
-// 只在执行滚动动作后同步虚拟表头，观测阶段不改变页面位置。
+// 虚拟表头与表体独立滚动。仅在目标滚入视野后对齐水平偏移，保持观测阶段只读。
 const SYNC_HEADER = `
   const virtual = element.closest('.ant-table-virtual');
   const body = element.closest('.ant-table-tbody-virtual-holder');
@@ -120,27 +160,31 @@ const PROBE_SCRIPT = `(() => {
   // 通用行采集不假设其属于表格，用于保留 role=row 等非标准表格中的基础文本。
   ${TABLE_DOM}
   const allRows = Array.from(document.querySelectorAll(rowSelector));
+  const tableIndexes = new Map(tableElements.map((table, index) => [table, index]));
   const rows = allRows.slice(0, ${ROW_LIMIT}).map((row) => {
     const cells = cellsOf(row);
     const header = cells.length > 0 && cells.every((cell) => cell.tagName === 'TH' || cell.getAttribute('role') === 'columnheader');
-    return { header, cells: cells.map((cell) => clean(cell.innerText)) };
+    return { table: tableIndexes.get(ownerOf(row)), header, cells: cells.map((cell) => clean(cell.innerText)) };
   });
 
-  // 结构化表格只保留可见、列数稳定且恰有一行表头的简单表格，避免合并单元格导致列语义错位。
+  // 先为控件记录原始行坐标，再单独计算排除表头和占位行后的数据行次序。
   const rowInfo = new Map();
-  let partialTable = false;
+  const partialTables = new Set();
   for (const [index, table] of tableElements.entries()) {
     const rows = rowsOf(table);
     const data = rows.filter(row => !row.matches('.ant-table-measure-row, [aria-hidden="true"]') && row.getBoundingClientRect().height > 0
       && cellsOf(row).some(cell => !cell.matches('th, [role="columnheader"]')) && !row.querySelector('[colspan]:not([colspan="1"])'));
     const holder = table.querySelector('.ant-table-tbody-virtual-holder');
+    // 只要表体能纵向滚动，就保守地视为可能缺行。即使当前在顶部，也不能据此推断总数。
     const partial = holder && (holder.scrollTop > 0 || holder.scrollHeight > holder.clientHeight);
-    if (partial) partialTable = true;
+    if (partial) partialTables.add(index);
+    // 例如滚动后首个挂载的节点可能对应第 101 条记录，此时仅保留结构行索引。
     const atStart = !holder || holder.scrollTop === 0;
     const positions = new Map(data.map((row, i) => [row, i + 1]));
     rows.forEach((row, i) => rowInfo.set(row, { table: index, row: i, header: cellsOf(row).some(cell => cell.matches('th, [role="columnheader"]')),
       position: atStart ? positions.get(row) : undefined, total: partial ? undefined : data.length }));
   }
+  // 结构化快照要求单行表头和稳定的列对应关系，过滤行后仍保留原始行索引。
   const tables = tableElements.flatMap((table, index) => {
     if (!table.getClientRects().length) return [];
     const rows = rowsOf(table);
@@ -161,13 +205,17 @@ const PROBE_SCRIPT = `(() => {
       return true;
     };
     // 表头以外只收集列数一致且含有文本的行，并附带单元格内按钮、链接的语义与可见性。
+    let rowsTruncated = partialTables.has(index);
     const data = rows.flatMap((row, rowIndex) => {
       const cells = cellsOf(row);
-      if (row === headerRows[0] || cells.length !== headers.length || cells.some(cell => Number(cell.getAttribute('colspan') || 1) !== 1 || Number(cell.getAttribute('rowspan') || 1) !== 1)) return [];
-      if (!cells.some(cell => clean(cell.innerText))) return [];
+      if (row === headerRows[0] || !cells.some(cell => clean(cell.innerText))) return [];
+      if (cells.length !== headers.length || cells.some(cell => Number(cell.getAttribute('colspan') || 1) !== 1 || Number(cell.getAttribute('rowspan') || 1) !== 1)) {
+        rowsTruncated = true;
+        return [];
+      }
       return [{ index: rowIndex, cells: cells.map(cell => ({ text: clean(cell.innerText), visible: visible(cell), controls: Array.from(cell.querySelectorAll('button, a, [role="button"], [role="link"]')).map(control => ({ role: control.getAttribute('role') || (control.tagName === 'A' ? 'link' : 'button'), name: clean(control.getAttribute('aria-label') || control.innerText), visible: visible(control) })) })) }];
     });
-    return data.length ? [{ index, headers: headers.map(cell => clean(cell.innerText)), rowCount: data.length, rows: data.slice(0, 20) }] : [];
+    return data.length ? [{ index, headers: headers.map(cell => clean(cell.innerText)), rowCount: data.length, rowsTruncated, rows: data.slice(0, 20) }] : [];
   });
 
   // 只读生成唯一结构路径；执行前重新采集并核对，避免复用已变化页面的路径。
@@ -431,7 +479,7 @@ const PROBE_SCRIPT = `(() => {
     const content = clean(dialog.innerText);
     return { text: content.slice(0, 600), truncated: content.length > 600 };
   });
-  return JSON.stringify({ text, dialogs: dialogText, rows, tabs, stepStates, tables, controls, scrolls, visualText, datePanelOpen: Array.from(document.querySelectorAll('.ant-picker-dropdown, .el-picker-panel, [role="dialog"][data-datepicker]')).some(displayed), textTruncated: fullText.length > text.length, rowsTruncated: partialTable || allRows.length > rows.length });
+  return JSON.stringify({ text, dialogs: dialogText, rows, tabs, stepStates, tables, controls, scrolls, visualText, datePanelOpen: Array.from(document.querySelectorAll('.ant-picker-dropdown, .el-picker-panel, [role="dialog"][data-datepicker]')).some(displayed), textTruncated: fullText.length > text.length, rowsTruncated: partialTables.size > 0 || allRows.length > rows.length });
 })()`;
 
 // 仅识别可见的加载指示器；空列表文本本身不能用于判断加载状态。
