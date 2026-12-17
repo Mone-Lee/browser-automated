@@ -20,7 +20,7 @@ import type { AtomicAction, Observation, ObservationTarget, ObservedRow, RowClic
 import { normalizeDateInputValue } from '#browser-core/date-option';
 import { withImageUploadFiles } from './image-upload.js';
 import { EDIT_KEYS, PAGE_KEYS } from './step-rules.js';
-import { findUploadTarget, uploadPreviewIdentities } from './control-actions.js';
+import { canScrollContainer, findUploadTarget, uploadPreviewIdentities } from './control-actions.js';
 
 export interface BrowserPort {
   /** 采集页面和可选截图。按业务行点击时，在裁剪前查找指定列的全部匹配行。 */
@@ -417,9 +417,23 @@ const PROBE_SCRIPT = `(() => {
     if (name) controls.push({ ref: selectorOf(dialog), role: 'dialog', name, visible: true });
   }
 
-  // 长表单可能在独立抽屉或弹窗内按需挂载字段，只暴露可确认的滚动容器。
-  for (const element of document.querySelectorAll('form, .ant-drawer-body, .ant-modal-body, .el-dialog__body, [role="dialog"]')) {
-    if (!displayed(element) || !/(auto|scroll)/.test(getComputedStyle(element).overflowY) || element.scrollHeight <= element.clientHeight) continue;
+  // 滚动条有时在表单外面。往上找到最近能滚动的容器就停，几个表单共用一个容器时只记一次。
+  const formScrollers = new Set();
+  for (const root of document.querySelectorAll('form, [role="form"], .ant-drawer-body, .ant-modal-body, .el-dialog__body, [role="dialog"]')) {
+    if (!laidOut(root)) continue;
+    for (let element = root; element && !element.matches('body, html'); element = element.parentElement) {
+      /**
+       * 把这个区域当作表单滚动容器的条件：
+       * 1. 页面上能看到这个区域
+       * 2. 允许上下滚动（overflow-y 是 auto 或 scroll）
+       * 3. 内容高度超过了容器的可见高度
+       */
+      if (!displayed(element) || !['auto', 'scroll'].includes(getComputedStyle(element).overflowY) || element.scrollHeight <= element.clientHeight) continue;
+      formScrollers.add(element);
+      break;
+    }
+  }
+  for (const element of formScrollers) {
     const selector = selectorOf(element);
     controls.push({ role: 'form-scroll', ref: selector, name: '表单滚动区域', visible: true, control: { selector, label: '表单滚动区域' },
       scroll: { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight } });
@@ -907,8 +921,15 @@ export function createBrowserPort(
               if (!found.control) return agent.scrollIntoView(found.ref).trim();
               return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.upload?.scope ?? found.ref)}); if (!element) throw new Error('滚动目标已变化'); element.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); ${SYNC_HEADER} return '已将目标滚入视野中央'; })()`).trim();
             }
-            if (!found.scroll || !found.control || !['up', 'down'].includes(action.direction)) throw new Error('目标不是已观测的可滚动容器');
-            return agent.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(found.control.selector)}); if (!element) throw new Error('滚动容器已变化'); element.scrollBy({top: element.clientHeight * ${action.direction === 'up' ? '-0.8' : '0.8'}}); return '已滚动目标容器'; })()`).trim();
+            if (!found.control || !canScrollContainer(found, action.direction)) throw new Error('目标不是已观测的可滚动容器或滚动方向无效');
+            return agent.evaluate(`(() => {
+              const element = document.querySelector(${JSON.stringify(found.control.selector)});
+              if (!element) throw new Error('滚动容器已变化');
+              const direction = ${JSON.stringify(action.direction)};
+              if (direction === 'top') element.scrollTo({ top: 0, behavior: 'instant' });
+              else element.scrollBy({ top: element.clientHeight * (direction === 'up' ? -0.8 : 0.8), behavior: 'instant' });
+              return '已滚动目标容器';
+            })()`).trim();
           }
           if ('direction' in action) return agent.scroll(action.direction).trim();
           const tables = observation.evidence.find(item => item.source === 'table-structure')?.actual as TableView[] | undefined;

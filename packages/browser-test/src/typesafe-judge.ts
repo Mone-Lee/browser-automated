@@ -214,12 +214,29 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
         }
         if (wantsEnter && !done('press') && (!keyboardStep(text)?.input || done('fill'))) options.press_enter = '按 Enter 键';
       }
+      // 用完整的控件列表数一遍，免得列表截短后看起来只剩一个表单。
+      const uniqueForm = observation.targets.filter(item => item.visible && item.role === 'form-scroll').length === 1;
+      /**
+       * 怎么判断这一步已经发过向下滚动表单的指令：
+       * 1. 操作的是表单滚动区域
+       * 2. 记录里有实际执行的滚动动作
+       * 3. 动作指定了方向，而且是向下
+       */
+      const scannedDown = history.some(({ target, decision }) => target?.role === 'form-scroll' && decision.kind === 'act'
+        && decision.action.type === 'scroll' && 'direction' in decision.action && decision.action.direction === 'down');
       // 已观测但不在视口内的目标可以直接滚入视野，避免只提供整页方向导致嵌套表单反复空滚。
       for (const target of described.targets) {
         if (!target.visible && target.name.trim()) options[`scroll_${target.id}`] = `将「${target.name}」滚入视野`;
         if (target.visible && target.scroll) {
-          if (target.scroll.top > 0) options[`up_${target.id}`] = `在「${target.name}」下拉容器内向上滚动`;
-          if (target.scroll.top + target.scroll.height < target.scroll.scrollHeight - 1) options[`down_${target.id}`] = `在「${target.name}」下拉容器内向下滚动`;
+          const form = target.role === 'form-scroll';
+          if (form && !uniqueForm) continue;
+          /**
+           * 什么时候可以建议往上滚：
+           * 1. 上面还有内容
+           * 2. 如果是表单，这一步还没往下滚过。下拉列表不受这个限制
+           */
+          if (target.scroll.top > 0 && !(form && scannedDown)) options[`up_${target.id}`] = `在「${target.name}」内向上滚动`;
+          if (target.scroll.top + target.scroll.height < target.scroll.scrollHeight - 1) options[`down_${target.id}`] = `在「${target.name}」内向下滚动`;
         }
       }
       const timeout = Math.max(1, timeoutMs);

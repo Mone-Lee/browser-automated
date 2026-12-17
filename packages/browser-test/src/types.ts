@@ -320,8 +320,8 @@ export type AtomicAction =
   | { type: 'upload'; targetId: string; urls: string[]; /** 多槽位时按 URL 顺序列出目标，首项须等于 targetId。 */ targetIds?: string[] }
   | { type: 'press'; key: string }
   | { type: 'scroll'; direction: 'up' | 'down' | 'left' | 'right' }
-  /** 仅滚动最新观测中的元素进入视野，不点击或改变业务数据。 */
-  | { type: 'scroll'; targetId: string; /** 指定时滚动容器内容，省略时仅将元素滚入视野。 */ direction?: 'up' | 'down' }
+  /** 不传方向时，把目标滚到能看到的位置。传上下方向时，滚动容器里的内容。只有表单支持直接回到顶部。 */
+  | { type: 'scroll'; targetId: string; direction?: 'up' | 'down' | 'top' }
   /** 仅滚动最新观测中经校验的表格单元格，不接受模型提供的选择器。 */
   | {
       /** 将指定单元格滚入视野，不触发其中的控件。 */

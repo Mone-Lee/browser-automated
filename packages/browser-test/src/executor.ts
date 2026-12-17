@@ -5,7 +5,7 @@
  */
 import { join } from 'node:path';
 import { normalizeDateInputValue } from '#browser-core/date-option';
-import { extractUploadUrls, findUploadTarget, planControlAction, verifyControlAction, verifyControlCondition, uploadPreviewIdentities, type PendingInput } from './control-actions.js';
+import { canScrollContainer, extractUploadUrls, findUploadTarget, planControlAction, verifyControlAction, verifyControlCondition, uploadPreviewIdentities, type PendingInput } from './control-actions.js';
 import { isLoginObservation, type BrowserPort } from './browser.js';
 import type { FeatureStep } from './feature.js';
 import { describeObservation, matchesNavigationTarget, observationProgressKey, type ModelClient } from './model.js';
@@ -406,7 +406,9 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
     case 'scroll':
       if ('targetId' in action) {
         const target = latest.targets.find(item => item.id === action.targetId);
-        return target && (!action.direction || (target.visible && target.scroll && ['up', 'down'].includes(action.direction))) ? null : { error: '滚动目标不存在或不是已观测的可滚动容器' };
+        if (!target) return { error: '滚动目标不存在' };
+        if (!action.direction) return null;
+        return canScrollContainer(target, action.direction) ? null : { error: '目标不是已观测的可滚动容器或滚动方向无效' };
       }
       if ('direction' in action) return ['up', 'down', 'left', 'right'].includes(action.direction) ? null : { error: '滚动方向无效' };
       const tables = latest.evidence.find(item => item.source === 'table-structure')?.actual as TableView[] | undefined;

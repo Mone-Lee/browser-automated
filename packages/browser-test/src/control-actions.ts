@@ -1,4 +1,4 @@
-/** 基于最新控件状态规划上传、日期、选择和表格勾选；每次只产生一个受门禁约束的动作，并确定性核验直接结果。 */
+/** 根据当前观测规划单次控件操作，并核验选择、勾选和上传等操作的结果。 */
 import { normalizeDateInputValue } from '#browser-core/date-option';
 import { EDIT_KEYS, keyboardStep, optionPosition, requestedRowOf, scopedClickTargets } from './step-rules.js';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, ObservationTarget, StepCondition, StepIntent } from './types.js';
@@ -85,7 +85,20 @@ export function verifyControlCondition(intent: StepIntent, observation: Observat
   return [{ conditionId: condition.id, by: 'rule', status: passed ? 'PASS' : 'BLOCKED', actual: target, evidenceIds: [`${observation.id}-targets`] }];
 }
 
-/** 校验限定范围的点击，并把明确的日期、选择和勾选步骤转成单次动作；语义或范围不明确时交回 Agent，不扩大对象范围。 */
+/** 执行器和浏览器共用容器滚动规则，仅允许表单容器直接回到顶部。 */
+export function canScrollContainer(target: ObservationTarget, direction: string): boolean {
+  /**
+   * 允许定向滚动的条件：
+   * 1. 容器当前可见
+   * 2. 已采集容器的滚动位置和尺寸
+   * 3. 已获取容器的定位信息
+   */
+  if (!target.visible || !target.scroll || !target.control) return false;
+  if (direction === 'top') return target.role === 'form-scroll';
+  return direction === 'up' || direction === 'down';
+}
+
+/** 按步骤指定的范围定位控件并规划下一步动作。未找到目标字段时，尝试滚动表单查找。 */
 export function planControlAction(intent: StepIntent, observation: Observation, history: ActionRecord[], pendingInput?: PendingInput): ActionDecision | undefined {
   if (intent.semantic !== 'When') return undefined;
   const text = intent.source.original;
@@ -121,24 +134,68 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
       return { ...base, kind: 'act', action: { type: 'press', key: keyboard.key } };
     }
   }
+  const operationText = text.replace(/[「“"]([^」”"]+)[」”"]/gu, '');
+  /**
+   * 匹配目标字段的条件：
+   * 1. 未指定表格行号，或控件属于指定行
+   * 2. 控件有字段名
+   * 3. 字段名与第一对引号中的名称一致，未使用引号时按步骤原文匹配
+   */
   const fields = observation.targets.filter(item => (!requestedRow || item.tableRow?.position === requestedRow) && item.control?.field && (quotes[0]
     ? fieldName(item.control.field) === fieldName(quotes[0]) : text.includes(fieldName(item.control.field))));
   const fieldTargets = fields.filter(item => item.visible);
+  /**
+   * 判定指定行无法定位的条件：
+   * 1. 步骤中明确指定了表格行号
+   * 2. 页面采集成功
+   * 3. 控件列表未被截断
+   * 4. 当前观测中没有属于指定行的控件
+   */
   if (requestedRow && !observation.capture.probeFailed && !observation.capture.targetsTruncated
     && !observation.targets.some(item => item.tableRow?.position === requestedRow)) {
     return blocked(`当前页面没有可定位的第 ${requestedRow} 个数据行，请先完成生成表格行的前置步骤`);
   }
-  if (!fields.length && !requestedRow && quotes[0] && /上传|选择/u.test(text) && !history.some(item => item.decision.kind === 'act' && item.decision.action.type !== 'scroll')) {
+  // 仅识别引号外的操作词，避免将输入值中的“选择”或“上传”误判为操作。
+  const fill = /输入|填写/u.test(operationText) && quotes.length >= 2;
+  /**
+   * 通过控件名称识别输入框的条件：
+   * 1. 当前步骤为输入或填写操作
+   * 2. 控件类型为文本框、搜索框、数字框或组合框
+   * 3. 控件标签或名称与指定字段名一致
+   */
+  const knownInput = fill && observation.targets.some(item => ['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(item.role ?? '')
+    && fieldName(item.control?.label ?? item.name) === fieldName(quotes[0]));
+  /**
+   * 滚动表单查找字段的条件：
+   * 1. 当前观测中未找到对应字段，包括视口外的字段
+   * 2. 未指定表格行号
+   * 3. 步骤中有明确引用的名称
+   * 4. 输入或填写时，未找到同名输入框
+   * 5. 仅限上传、选择、输入或填写。输入和填写需明确字段名和值
+   * 6. 当前步骤尚未执行任何动作，或仅执行过滚动
+   */
+  if (!fields.length && !requestedRow && quotes[0] && !knownInput && (fill || /上传|选择/u.test(operationText))
+    && !history.some(item => item.decision.kind === 'act' && item.decision.action.type !== 'scroll')) {
     const forms = targets.filter(item => item.scroll && item.role === 'form-scroll');
+    // 仅在表单滚动区域唯一时自动滚动，避免选错容器。
     if (forms.length === 1) {
       const form = forms[0];
       const state = form.scroll!;
-      const startedDown = history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'scroll' && 'direction' in item.decision.action && item.decision.action.direction === 'down');
-      if (!startedDown && state.top > 0) return { ...base, kind: 'act', action: { type: 'scroll', targetId: form.id, direction: 'up' } };
+      const searches = history.filter(item => item.target?.role === 'form-scroll');
+      // 容器变化或滚动失败时停止查找，避免沿用错误的滚动位置。
+      if (searches.some(item => item.target?.ref !== form.ref || item.outcome.startsWith('error:'))) return blocked('表单滚动区域已变化或滚动失败');
+      // 首次查找从表单顶部开始，后续只向下滚动，避免重复搜索。
+      if (!searches.length && state.top > 0) return { ...base, kind: 'act', action: { type: 'scroll', targetId: form.id, direction: 'top' } };
       if (state.top + state.height < state.scrollHeight - 1) return { ...base, kind: 'act', action: { type: 'scroll', targetId: form.id, direction: 'down' } };
     }
   }
   if (!fieldTargets.length) {
+    /**
+     * 将视口外的控件直接滚入视野的条件：
+     * 1. 已获取控件的定位信息
+     * 2. 控件未被禁用
+     * 3. 控件为选择、上传、日期控件，或按钮、文本框、数字框、搜索框
+     */
     const hidden = fields.filter(item => item.control && !item.disabled && (item.selection || item.upload || item.date || ['button', 'textbox', 'spinbutton', 'searchbox'].includes(item.role ?? '')));
     // 同一字段有多个上传入口且都不在视口内时，先滚动到第一个入口，再重新观察页面，解决入口存在却无法定位的问题。
     const uploadSlots = hidden.filter(item => item.role === 'file' && item.upload?.group);
@@ -183,7 +240,6 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     }
   }
 
-  const operationText = text.replace(/[「“"]([^」”"]+)[」”"]/gu, '');
   const bulk = /(?:勾选|选中|选择).{0,12}前\s*(\d+)\s*(?:条|行|个)/u.exec(operationText);
   const selectAll = /(?:勾选|选中|选择).{0,12}(?:表格.{0,6})?全(?:部|选)|全选(?:表格|数据|记录|行)/u.test(operationText);
   if (bulk || selectAll) {
@@ -331,11 +387,22 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
   }
   // 搜索值已写入时只等待和补采证据，不重复填写，也不把输入值当成已选值。
   if (!combo.readOnly && combo.value !== undefined && combo.value !== nextOption && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'fill' && item.target?.ref === combo.ref)) return { ...base, kind: 'act', action: { type: 'fill', targetId: combo.id, value: nextOption } };
+  /**
+   * 匹配下拉选项滚动容器的条件：
+   * 1. 容器属于下拉列表
+   * 2. 已采集滚动位置和尺寸
+   * 3. 已知下拉面板时，容器必须属于该面板
+   */
   const containers = targets.filter(item => item.role === 'scroll-container' && item.scroll && (!combo.selection!.panel || item.optionPanel === combo.selection!.panel));
   if (containers.length === 1) {
     const container = containers[0];
     const state = container.scroll!;
-    if (state.top > 0 && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'scroll')) return { ...base, kind: 'act', action: { type: 'scroll', targetId: container.id, direction: 'up' } };
+    /**
+     * 首次向上滚动下拉列表的条件：
+     * 1. 列表当前不在顶部
+     * 2. 当前步骤未滚动过该列表，外层表单的滚动不计入
+     */
+    if (state.top > 0 && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'scroll' && item.target?.ref === container.ref)) return { ...base, kind: 'act', action: { type: 'scroll', targetId: container.id, direction: 'up' } };
     if (state.top + state.height < state.scrollHeight - 1) return { ...base, kind: 'act', action: { type: 'scroll', targetId: container.id, direction: 'down' } };
   }
   const waits = history.filter(item => item.decision.kind === 'act' && item.decision.action.type === 'wait').length;
