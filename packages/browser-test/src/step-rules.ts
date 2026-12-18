@@ -115,6 +115,13 @@ export function optionPosition(text: string): number | undefined {
   return token ? (/^\d+$/u.test(token) ? Number(token) : '零一二三四五六七八九'.indexOf(token)) : undefined;
 }
 
+/** 仅识别单次点击，避免把选择、上传等多步操作中的中间点击当成最终动作。 */
+export function singleClickKind(text: string): 'next' | 'ordinary' | undefined {
+  const match = /^(?:(?:在|表格第)(?:(?!点击).)+?)?点击“([^”]+)”(?:按钮|链接)?[。！!]?$/u.exec(text.trim());
+  if (!match) return undefined;
+  return /^(?:(?:保存并|继续|进入)?下一步(?:[，,：:].+)?|next)$/iu.test(match[1].trim()) ? 'next' : 'ordinary';
+}
+
 /** 返回规则可确定的解释；无法确定的句式返回 undefined。 */
 export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): Interpretation | undefined {
   const text = rawText.trim();
@@ -146,7 +153,7 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
   const keyboard = keyboardStep(text);
   if (keyboard) return single('interaction', text, text + '后，页面、焦点、选区或输入内容发生对应变化');
   if (rowClick || /^(?:(?:在|表格第).{1,80}?)?点击/u.test(text)) {
-    if (/点击“(?:下一步|继续下一步|进入下一步|next)”/iu.test(text)) return single('interaction', text, '已进入下一步，地址、当前步骤或对应页面内容已切换');
+    if (singleClickKind(text) === 'next') return single('interaction', text, '已进入下一步，地址、当前步骤或对应页面内容已切换');
     return single('interaction', text, `${text}后，页面或区域已有对应响应（面板、选项状态或页面内容发生变化）`);
   }
 
