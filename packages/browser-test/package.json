@@ -1,7 +1,7 @@
 {
   "name": "browser-test",
-  "version": "0.1.0",
-  "description": "面向 Web 与微信小程序的 XMind 用例驱动测试工具",
+  "version": "1.0.0",
+  "description": "单应用 Web 测试工具，支持 XMind 导入、Gherkin 用例生成与执行及证据报告",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -1,24 +1,23 @@
 # browser-test
 
-> **开发中，尚未发布 npm 包。** 当前仅支持仓库本地构建与联调，完整业务验收尚未完成。下文“已实现”描述代码进度，不表示已发布或已完成业务验收。
+> **1.0.0 仅支持单应用 Web 测试。** 暂不支持微信小程序执行、跨应用流程和 MSW。
 
-面向 Web 与微信小程序的用例驱动测试工具。支持从 XMind 测试用例、browser-opt 保存的流程、需求文档、截图及数据资料出发：读取材料、整理场景、确认 Gherkin、执行步骤并输出证据报告。
-
-更新基准：2026-12-12。已实现 XMind 导入、Workflow 导入、Skill 入口、引导生成与审阅 Gherkin、解析与待确认项拒绝，以及单应用 Web 执行与报告首版；小程序与 MSW 尚未实现，业务场景仍需按当前版本验收。
+从 XMind、结构化用例或已保存的 browser-opt 流程生成并审阅 Gherkin，在 Chrome 中执行已确认的 `.feature` 文件。每次运行都会输出逐步报告、日志和截图。
 
 执行 Web 需要 Node.js 24+、Chrome 与 agent-browser（兼容范围 `>=0.33.1 <0.35.0`），并配置 `TYPESAFE_API_KEY`。XMind 导入和草案审阅不需要浏览器或 TypeSafe；默认草案起草需调用方 Agent 持续处理文件请求，或通过 `--steps` 提供已起草步骤。
 
 Skill 入口也支持解释从大型 XMind 中截取的局部用例图片：Agent 只还原图中可见的层级、操作和预期，并将裁切或模糊内容标记为待确认。图片不经 CLI 导入；如需继续生成 Gherkin，由 Agent 将还原结果保存为与 `xmind list --json` 同构的 JSON，再用 `feature gen --cases`。需求文档、需求/界面截图、粘贴文本及表格、CSV、JSON 等数据资料也通过同一 `--cases` 通道：Agent 读取资料，依据明确需求提炼场景，以数据补齐对象、前提和比较基准，保留来源及缺口。CLI 不直接解析这些原始附件，页面现状不能作为正确预期。只有数据而缺少需求时保留预期待确认项。用户要求生成并执行时，完成审阅、确认地址及待确认项后继续 `run`。XMind 文件仍使用下方 CLI。
 
-在仓库根目录构建并调用本地 CLI：
+请使用本仓库的 `browser-test-v1.0.0` 标签，在仓库根目录构建 CLI。npm 上的同名包属于其他项目。
 
 ```bash
+npm ci
 npm run build -w browser-test
 node packages/browser-test/dist/cli/browser-test.js xmind list --xmind /path/to/cases.xmind
 node packages/browser-test/dist/cli/browser-test.js xmind list --xmind /path/to/cases.xmind --json
 ```
 
-下文 `browser-test ...` 均为命令入口简写。实际联调时，在仓库根目录使用 `node packages/browser-test/dist/cli/browser-test.js ...`；在其他项目目录调用时使用该构建文件的绝对路径，产物仍写入调用目录。无需通过 npm 安装尚未发布的 browser-test 包。
+下文 `browser-test ...` 均为命令入口简写。实际联调时，在仓库根目录使用 `node packages/browser-test/dist/cli/browser-test.js ...`；在其他项目目录调用时使用该构建文件的绝对路径，产物仍写入调用目录。
 
 ## 当前阶段的使用边界
 

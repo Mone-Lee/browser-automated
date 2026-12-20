@@ -1,5 +1,5 @@
-/** 导出版本、XMind 导入、引导生成与 Gherkin 解析接口；执行能力按技术设计逐步实现。 */
-export const VERSION = '0.1.0';
+/** 集中导出版本、用例导入、生成、解析与单应用 Web 执行接口。 */
+export const VERSION = '1.0.0';
 export { importXMind } from './xmind.js';
 
 
