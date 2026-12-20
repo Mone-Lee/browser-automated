@@ -17,6 +17,13 @@ import { execFileSync, spawnSync } from 'node:child_process';
 const mockExecFileSync = vi.mocked(execFileSync);
 const mockSpawnSync = vi.mocked(spawnSync);
 
+// 仅苹果系统的命名配置需要额外的登录态兼容参数，后续命令和关闭会话时也应保留。
+const profileArgsSuffix = process.platform === 'darwin'
+  ? ',--disable-features=KeychainKeyProviderUserDataDirProtection'
+  : '';
+const headlessProfileArgs = '--no-startup-window' + profileArgsSuffix;
+const headedProfileArgs = 'about:blank' + profileArgsSuffix;
+
 function makeOkResult(stdout = '') {
   return { status: 0, stdout, stderr: '', error: undefined } as ReturnType<typeof spawnSync>;
 }
@@ -234,7 +241,7 @@ describe('BrowserAgent', () => {
 
       expect(mockSpawnSync).toHaveBeenCalledWith(
         'agent-browser',
-        ['--profile', 'Default', '--session', 'test-session', '--args', '--no-startup-window', 'open', 'https://example.com'],
+        ['--profile', 'Default', '--session', 'test-session', '--args', headlessProfileArgs, 'open', 'https://example.com'],
         expect.objectContaining({ encoding: 'utf-8' }),
       );
     });
@@ -269,7 +276,7 @@ describe('BrowserAgent', () => {
 
       expect(mockSpawnSync).toHaveBeenCalledWith(
         'agent-browser',
-        ['--profile', 'Default', '--session', 'test-session', '--headed', '--args', 'about:blank', 'navigate', 'https://example.com'],
+        ['--profile', 'Default', '--session', 'test-session', '--headed', '--args', headedProfileArgs, 'navigate', 'https://example.com'],
         expect.objectContaining({ encoding: 'utf-8' }),
       );
     });
@@ -284,13 +291,13 @@ describe('BrowserAgent', () => {
       expect(mockSpawnSync).toHaveBeenNthCalledWith(
         1,
         'agent-browser',
-        ['--profile', 'Default', '--session', expect.stringMatching(/^browser-agent-/), '--headed', 'false', '--args', '--no-startup-window', 'open', 'https://example.com'],
+        ['--profile', 'Default', '--session', expect.stringMatching(/^browser-agent-/), '--headed', 'false', '--args', headlessProfileArgs, 'open', 'https://example.com'],
         expect.objectContaining({ encoding: 'utf-8' }),
       );
       expect(mockSpawnSync).toHaveBeenNthCalledWith(
         2,
         'agent-browser',
-        ['--profile', 'Default', '--session', expect.stringMatching(/^browser-agent-/), '--headed', 'false', '--args', '--no-startup-window', 'snapshot', '-i', '--json'],
+        ['--profile', 'Default', '--session', expect.stringMatching(/^browser-agent-/), '--headed', 'false', '--args', headlessProfileArgs, 'snapshot', '-i', '--json'],
         expect.objectContaining({ encoding: 'utf-8' }),
       );
     });
@@ -305,7 +312,7 @@ describe('BrowserAgent', () => {
       expect(mockSpawnSync).toHaveBeenNthCalledWith(
         2,
         'agent-browser',
-        ['--profile', 'Default', '--session', 'test-session', '--args', '--no-startup-window', 'get', 'url'],
+        ['--profile', 'Default', '--session', 'test-session', '--args', headlessProfileArgs, 'get', 'url'],
         expect.objectContaining({ encoding: 'utf-8' }),
       );
     });
@@ -320,13 +327,13 @@ describe('BrowserAgent', () => {
       expect(mockSpawnSync).toHaveBeenNthCalledWith(
         1,
         'agent-browser',
-        ['--profile', 'Default', '--session', 'test-session', '--args', '--no-startup-window', 'open', 'https://example.com'],
+        ['--profile', 'Default', '--session', 'test-session', '--args', headlessProfileArgs, 'open', 'https://example.com'],
         expect.objectContaining({ encoding: 'utf-8' }),
       );
       expect(mockSpawnSync).toHaveBeenNthCalledWith(
         2,
         'agent-browser',
-        ['--profile', 'Default', '--session', 'test-session', '--args', '--no-startup-window', 'snapshot', '-i', '--json'],
+        ['--profile', 'Default', '--session', 'test-session', '--args', headlessProfileArgs, 'snapshot', '-i', '--json'],
         expect.objectContaining({ encoding: 'utf-8' }),
       );
     });
@@ -344,7 +351,7 @@ describe('BrowserAgent', () => {
 
       expect(mockSpawnSync).toHaveBeenCalledWith(
         'agent-browser',
-        ['--profile', 'Default', '--session', 'test-session', '--headed', '--args', 'about:blank', 'navigate', 'https://example.com'],
+        ['--profile', 'Default', '--session', 'test-session', '--headed', '--args', headedProfileArgs, 'navigate', 'https://example.com'],
         expect.objectContaining({ encoding: 'utf-8' }),
       );
       expect(mockSpawnSync).not.toHaveBeenCalledWith(
@@ -767,7 +774,7 @@ describe('BrowserAgent', () => {
       expect(mockSpawnSync).toHaveBeenNthCalledWith(
         3,
         'agent-browser',
-        ['--profile', 'Default', '--session', expect.stringMatching(/^browser-agent-/), '--headed', '--args', 'about:blank', 'navigate', 'https://example.com/login'],
+        ['--profile', 'Default', '--session', expect.stringMatching(/^browser-agent-/), '--headed', '--args', headedProfileArgs, 'navigate', 'https://example.com/login'],
         expect.objectContaining({ encoding: 'utf-8' }),
       );
       expect(mockSpawnSync).toHaveBeenCalledTimes(3);
@@ -785,8 +792,8 @@ describe('BrowserAgent', () => {
   describe('close()', () => {
     it.each([
       { profile: undefined, headless: false, browserArgs: '--disable-session-crashed-bubble,--no-first-run,--no-default-browser-check,about:blank' },
-      { profile: 'Default', headless: false, browserArgs: 'about:blank' },
-      { profile: 'Default', headless: true, browserArgs: '--no-startup-window' },
+      { profile: 'Default', headless: false, browserArgs: headedProfileArgs },
+      { profile: 'Default', headless: true, browserArgs: headlessProfileArgs },
     ])('preserves launch options when closing $profile with headless=$headless', ({ profile, headless, browserArgs }) => {
       mockSpawnSync.mockReturnValue(makeOkResult('ok'));
       const agent = new BrowserAgent({
