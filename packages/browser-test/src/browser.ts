@@ -323,8 +323,21 @@ const PROBE_SCRIPT = `(() => {
       break;
     }
     const formItem = element.closest('.ant-form-item, .el-form-item, fieldset');
-    const field = clean(formItem?.querySelector('label, legend')?.innerText || labels[0]?.innerText);
-    const group = cell || formItem;
+    let field = clean(formItem?.querySelector('label, legend')?.innerText || labels[0]?.innerText);
+    let group = cell || formItem;
+    // 无标签开关只取最近的独立标题，遇到多个开关或其他表单控件就停止向外查找。
+    if (role === 'switch' && !field) {
+      for (let scope = element.parentElement; scope && scope !== document.body; scope = scope.parentElement) {
+        if (scope.querySelectorAll('[role="switch"]').length !== 1 || scope.querySelector('input, select, textarea')) break;
+        const title = scope.innerText.split(/\\n/u).map(clean).find(line => line && line !== clean(element.innerText));
+        if (!title) continue;
+        if (title.length <= 40) {
+          field = title;
+          group = scope;
+        }
+        break;
+      }
+    }
     // 自定义组件可能连同组件库包装层一起替换为预览；向外保留单槽位容器，不跨入其他上传槽位。
     if (group && uploadScope) {
       while (uploadScope.parentElement && uploadScope.parentElement !== group
