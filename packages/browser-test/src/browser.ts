@@ -306,7 +306,7 @@ const PROBE_SCRIPT = `(() => {
     const uploadArea = type === 'file' ? element.closest('.ant-upload, .el-upload, [data-upload], [role="button"]') || labels.find(displayed) || element.parentElement : null;
     let uploadScope = uploadArea && (uploadArea.closest('.ant-upload-wrapper, .ant-upload-picture-card-wrapper') || uploadArea.parentElement);
     // 组件库常将原生选择框设为透明，用外层标签或选择框包装层承接点击；离屏标签仍保留供滚动取证。
-    const clickElement = type === 'file' ? uploadArea : ['radio', 'checkbox'].includes(role) && !laidOut(element)
+    let clickElement = type === 'file' ? uploadArea : ['radio', 'checkbox'].includes(role) && !laidOut(element)
       ? labels.find(laidOut) || element.closest('.ant-checkbox, .ant-radio, .el-checkbox, .el-radio') : element;
     const row = element.closest(rowSelector);
     const cell = element.closest(cellSelector);
@@ -330,6 +330,16 @@ const PROBE_SCRIPT = `(() => {
       while (uploadScope.parentElement && uploadScope.parentElement !== group
         && uploadScope.parentElement.querySelectorAll('input[type="file"]').length === 1
         && !uploadScope.parentElement.matches('form, body')) uploadScope = uploadScope.parentElement;
+      /**
+       * 使用单元格内的上传容器判断可见性须同时满足以下条件：
+       * 1. 上传区域位于当前单元格内
+       * 2. 内层文件选择入口不可直接命中
+       * 3. 区域只关联一个文件输入框
+       * 4. 外层上传区域可命中
+       */
+      if (cell?.contains(uploadScope) && !actionable(uploadArea)
+        && uploadScope.querySelectorAll('input[type="file"]').length === 1
+        && actionable(uploadScope)) clickElement = uploadScope;
     }
     const picker = element.closest('.ant-picker, .datepicker, .date-picker');
     const select = element.closest('.ant-select, .el-select');
@@ -445,7 +455,8 @@ const PROBE_SCRIPT = `(() => {
     const group = tracked.control?.group ? document.querySelector(tracked.control.group) : scope.closest('td, [role="cell"], [role="gridcell"], .ant-form-item, .el-form-item, fieldset');
     if (!group || !group.contains(scope)) continue;
     const field = clean(group?.querySelector('label, legend')?.innerText);
-    if (!scope.closest('td, [role="cell"], [role="gridcell"]') && field !== (tracked.control?.field || '')) continue;
+    // 虚拟表格的单元格也由列名标识，上传入口被预览替换后仍沿用采集时的单元格范围。
+    if (!scope.closest(cellSelector) && field !== (tracked.control?.field || '')) continue;
     controls.push({ ...tracked, role: 'upload-region', ref: tracked.upload.scope, visible: displayed(scope),
       control: { ...tracked.control, selector: tracked.upload.scope },
       upload: { ...tracked.upload, files: [],

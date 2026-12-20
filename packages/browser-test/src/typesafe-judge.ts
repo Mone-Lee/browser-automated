@@ -208,7 +208,18 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
           }
         }
         if (urls.length && !done('upload')) {
-          for (const target of observation.targets.filter(item => item.visible && !item.disabled && item.role === 'file' && item.upload).slice(0, 30)) {
+          /**
+           * 上传候选须同时满足以下条件：
+           * 1. 控件未禁用
+           * 2. 控件是文件输入框
+           * 3. 已采集上传区域信息
+           */
+          const files = observation.targets.filter(item => !item.disabled && item.role === 'file' && item.upload);
+          // 页面摘要可能裁掉离屏上传框。只允许先滚动，重新观测后再上传。
+          for (const target of files.filter(item => !item.visible && item.name.trim()).slice(0, 30)) {
+            options[`scroll_${target.id}`] = `将上传控件「${target.name}」滚入视野`;
+          }
+          for (const target of files.filter(item => item.visible).slice(0, 30)) {
             options[`upload_${target.id}`] = `上传到 file「${target.name}」（接受：${target.upload!.accept || '未限制'}，${target.upload!.multiple ? '多文件' : '单文件'}）`;
           }
         }

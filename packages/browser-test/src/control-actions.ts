@@ -135,14 +135,16 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     }
   }
   const operationText = text.replace(/[「“"]([^」”"]+)[」”"]/gu, '');
+  // 上传步骤可能只给图片地址加引号，不能拿地址查找表单字段。
+  const quotedField = /上传/u.test(operationText) && /^https?:\/\//iu.test(quotes[0] ?? '') ? undefined : quotes[0];
   /**
    * 匹配目标字段的条件：
    * 1. 未指定表格行号，或控件属于指定行
    * 2. 控件有字段名
-   * 3. 字段名与第一对引号中的名称一致，未使用引号时按步骤原文匹配
+   * 3. 字段名与引号中的名称一致，未引用字段时按操作文字匹配
    */
-  const fields = observation.targets.filter(item => (!requestedRow || item.tableRow?.position === requestedRow) && item.control?.field && (quotes[0]
-    ? fieldName(item.control.field) === fieldName(quotes[0]) : text.includes(fieldName(item.control.field))));
+  const fields = observation.targets.filter(item => (!requestedRow || item.tableRow?.position === requestedRow) && item.control?.field && (quotedField
+    ? fieldName(item.control.field) === fieldName(quotedField) : operationText.includes(fieldName(item.control.field))));
   const fieldTargets = fields.filter(item => item.visible);
   /**
    * 判定指定行无法定位的条件：
@@ -174,7 +176,7 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
    * 5. 仅限上传、选择、输入或填写。输入和填写需明确字段名和值
    * 6. 当前步骤尚未执行任何动作，或仅执行过滚动
    */
-  if (!fields.length && !requestedRow && quotes[0] && !knownInput && (fill || /上传|选择/u.test(operationText))
+  if (!fields.length && !requestedRow && quotedField && !knownInput && (fill || /上传|选择/u.test(operationText))
     && !history.some(item => item.decision.kind === 'act' && item.decision.action.type !== 'scroll')) {
     const forms = targets.filter(item => item.scroll && item.role === 'form-scroll');
     // 仅在表单滚动区域唯一时自动滚动，避免选错容器。
