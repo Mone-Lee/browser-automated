@@ -135,6 +135,8 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     }
   }
   const operationText = text.replace(/[「“"]([^」”"]+)[」”"]/gu, '');
+  // “点击下拉选择框”中的“选择”属于控件名称，无需按字段扫描表单。
+  if (/点击.*下拉选择框/u.test(operationText)) return undefined;
   // 上传步骤可能只给图片地址加引号，不能拿地址查找表单字段。
   const quotedField = /上传/u.test(operationText) && /^https?:\/\//iu.test(quotes[0] ?? '') ? undefined : quotes[0];
   /**
@@ -366,7 +368,11 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     }
     return check();
   }
-  const combos = fieldTargets.filter(item => item.selection);
+  // 展开面板可能遮住原输入框，仍可通过面板编号关联可见选项和滚动区域。
+  const combos = fields.filter(item => {
+    if (!item.selection || item.visible) return Boolean(item.selection);
+    return item.selection.expanded && targets.some(target => target.optionPanel && target.optionPanel === item.selection?.panel);
+  });
   if (optionPosition(text) !== undefined && (combos.length !== 1 || options.length !== 1)) return blocked('无法唯一关联按位置选择的下拉框');
   if (combos.length !== 1 || options.length !== 1) return undefined;
   const combo = combos[0];
@@ -403,7 +409,18 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
     return { ...base, kind: 'act', action: { type: 'click', targetId: candidate.id }, write: write(extra || mode === 'deselect' ? '同一下拉框中对应选项已取消选择' : '下拉框已选择指定选项') };
   }
   // 搜索值已写入时只等待和补采证据，不重复填写，也不把输入值当成已选值。
-  if (!combo.readOnly && combo.value !== undefined && combo.value !== nextOption && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'fill' && item.target?.ref === combo.ref)) return { ...base, kind: 'act', action: { type: 'fill', targetId: combo.id, value: nextOption } };
+  /**
+   * 搜索下拉选项须同时满足以下条件：
+   * 1. 输入框可见
+   * 2. 输入框可编辑
+   * 3. 已采集当前输入值
+   * 4. 当前值不同于目标选项
+   * 5. 本步尚未填写该输入框
+   */
+  if (combo.visible && !combo.readOnly && combo.value !== undefined && combo.value !== nextOption
+    && !history.some(item => item.decision.kind === 'act' && item.decision.action.type === 'fill' && item.target?.ref === combo.ref)) {
+    return { ...base, kind: 'act', action: { type: 'fill', targetId: combo.id, value: nextOption } };
+  }
   /**
    * 匹配下拉选项滚动容器的条件：
    * 1. 容器属于下拉列表

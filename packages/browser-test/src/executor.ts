@@ -370,9 +370,14 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
           && !latest.capture.probeFailed && !latest.capture.targetsTruncated && target.tableRow.total !== undefined
           && target.role === 'checkbox' && latest.targets.every(item => item.role !== 'checkbox' || !item.tableRow
             || item.tableRow.header !== target.tableRow!.header || item.tableRow.table === target.tableRow!.table);
-        // 同名选项只在唯一展开的所属组合框面板内比较，其他字段的同名值不能制造歧义。
+        /**
+         * 在所属面板内核验唯一性须同时满足以下条件：
+         * 1. 目标为下拉选项
+         * 2. 选项有关联面板编号
+         * 3. 只有一个展开的组合框关联该面板，允许输入框被面板遮挡
+         */
         const optionPanel = target.role === 'option' && target.optionPanel
-          && latest.targets.filter(item => item.visible && item.selection?.expanded && item.selection.panel === target.optionPanel).length === 1
+          && latest.targets.filter(item => item.selection?.expanded && item.selection.panel === target.optionPanel).length === 1
           ? target.optionPanel : undefined;
         // 原文明示字段且该字段只关联一个分组时，同名选择项仅在该分组内比较。
         const selectionFields = [...intent.source.original.matchAll(/[「“"]([^」”"]+)[」”"]/gu)].map(match => match[1]);
