@@ -961,6 +961,44 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
           const key = decision.action.key;
           const focused = latest.targets.find(item => item.focused);
           const prior = previous.targets.find(item => item.focused);
+          // 回车后新增标签可能改变输入框路径，分别记录两次焦点，不假定控件未变。
+          if (key === 'Enter' && prior?.control) {
+            // 按键前已核对焦点和目标值，回车后原控件即使失焦也可核验。
+            const original = latest.targets.filter(item => item.control?.selector === prior.control?.selector && item.role === prior.role);
+            /**
+             * 按回车确认输入须同时满足以下条件：
+             * 1. 页面地址未变
+             * 2. 控件采集成功
+             * 3. 原控件唯一
+             * 4. 按键前有已核验的输入值
+             * 5. 原控件的实际值或唯一选中值与目标值一致
+             */
+            if (previous.url === latest.url && !latest.capture.probeFailed && original.length === 1
+              && prior.value !== undefined && (original[0].value === prior.value
+                || (original[0].selection?.selected.length === 1 && original[0].selection.selected[0] === prior.value))) {
+              checks = [{ conditionId: intent.conditions[0].id, by: 'rule', status: 'PASS',
+                actual: '回车后原控件的值与目标值一致', evidenceIds: [previous.id + '-targets', latest.id + '-targets'] }];
+              return remaining() > 0 ? finish('PASS', '已核验回车后的控件值') : finish('BLOCKED', timeoutReason());
+            }
+            const focusState = (target: typeof prior | undefined) => target && ({
+              role: target.role, name: target.name, field: target.control?.field, value: target.value,
+            });
+            /**
+             * 提供回车前后对照须同时满足以下条件：
+             * 1. 页面地址未变
+             * 2. 本次控件采集成功
+             * 3. 按键后仍有可定位的焦点控件
+             */
+            if (previous.url === latest.url && !latest.capture.probeFailed && focused?.control) {
+              latest.evidence.push({
+                id: latest.id + '-enter', kind: 'page', source: 'enter-response',
+                actual: {
+                  beforeObservationId: previous.id, sameSelector: prior.control.selector === focused.control.selector,
+                  focusedBefore: focusState(prior), focusedAfter: focusState(focused),
+                },
+              });
+            }
+          }
           if (['Tab', 'Shift+Tab'].includes(key) && focused?.control && focused.control.selector !== prior?.control?.selector
             && previous.url === latest.url && !latest.capture.probeFailed && !previous.capture.probeFailed) {
             checks = [{ conditionId: intent.conditions[0].id, by: 'rule', status: 'PASS', actual: '已确认焦点移入另一控件', evidenceIds: [previous.id + '-targets', latest.id + '-targets'] }];

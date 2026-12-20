@@ -203,6 +203,7 @@ export function describeObservation(observation: Observation, scope = '') {
       // 新增项来自宿主对动作前后控件的差集；采集不完整时不能用于证明新增。
       actionChanges: evidence('action-changes'),
       clickResponse: evidence('click-response'),
+      enterResponse: evidence('enter-response'),
       // 不再重复传递完整表格布局；表格布局与行文本高度重复；需要完整布局的宿主规则仍直接使用原始观测。
       tableStructureOmitted: Boolean(evidence('table-structure')),
       datePanelOpen: evidence('date-panels'), tabStates: evidence('tab-states'), stepStates: evidence('step-states'), navigationHistory: evidence('navigation-history'),
