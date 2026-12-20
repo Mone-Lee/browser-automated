@@ -192,7 +192,24 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
           if (candidates.filter(item => item.visible && item.role === target.role && (item.control?.label ?? item.name) === target.name).length !== 1) continue;
           const writes = WRITE_NAME.test(target.name.replace(/\s+/gu, '')) && role !== 'tab';
           // 按钮排版可能在文字间插入空格，授权比对与写入识别保持相同的名称归一化规则。
-          if (writes && !text.replace(/\s+/gu, '').includes(target.name.replace(/\s+/gu, ''))) continue;
+          if (writes && !text.replace(/\s+/gu, '').includes(target.name.replace(/\s+/gu, ''))) {
+            // 添加按钮末尾可能附带容量计数，步骤仍须明确点击完整按钮名。
+            const buttonName = (name: string) => name.replace(/\s+\d+\s*\/\s*\d+$/u, '').trim();
+            const label = buttonName(target.name);
+            /**
+             * 忽略容量计数须同时满足以下条件：
+             * 1. 目标是按钮
+             * 2. 名称以添加或新增开头
+             * 3. 点击指令明确引用去掉计数后的完整名称
+             * 4. 可见按钮中该名称唯一
+             */
+            if (role !== 'button' || !/^(添加|新增)/u.test(label)
+              || ![...text.matchAll(/点击\s*[「“"]([^」”"]+)[」”"]/gu)].some(match => match[1] === label)
+              || candidates.filter(item => {
+                if (!item.visible || item.role !== 'button') return false;
+                return buttonName(item.control?.label ?? item.name) === label;
+              }).length !== 1) continue;
+          }
           const originalTarget = observation.targets.find(item => item.id === target.id)!;
           if (!matchesNavigationTarget(originalTarget, text)) continue;
           // 同一步已点击的同名目标可能已从选项变成已选值入口，不能再次点击把面板打开。
