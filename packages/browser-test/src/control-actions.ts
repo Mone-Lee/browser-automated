@@ -191,6 +191,21 @@ export function planControlAction(intent: StepIntent, observation: Observation, 
       if (state.top + state.height < state.scrollHeight - 1) return { ...base, kind: 'act', action: { type: 'scroll', targetId: form.id, direction: 'down' } };
     }
   }
+  // 同一单元格的下拉框可见时，右侧的输入框仍可能被横向裁剪。
+  if (requestedRow && fill) {
+    const roles = /下拉框/u.test(operationText) ? ['combobox'] : ['textbox', 'spinbutton', 'searchbox'];
+    const inputs = fields.filter(item => roles.includes(item.role ?? '') && !item.date);
+    const input = inputs.length === 1 ? inputs[0] : undefined;
+    /**
+     * 滚动到单元格输入框须同时满足以下条件：
+     * 1. 唯一输入框有定位信息
+     * 2. 输入框不在可操作区域
+     * 3. 本步尚未滚动到该输入框
+     */
+    if (input?.control && !input.visible && !history.some(item => item.target?.ref === input.ref)) {
+      return { ...base, kind: 'act', action: { type: 'scroll', targetId: input.id } };
+    }
+  }
   if (!fieldTargets.length) {
     /**
      * 将视口外的控件直接滚入视野的条件：

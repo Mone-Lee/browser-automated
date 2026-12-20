@@ -4,7 +4,7 @@ import { choice, image, TypeSafeClient } from '@typesafe-ai/sdk';
 import sharp from 'sharp';
 import { extractUploadUrls } from './control-actions.js';
 import { describeObservation, matchesNavigationTarget } from './model.js';
-import { fillValueOf, keyboardStep, rowClickOf, scopedClickTargets } from './step-rules.js';
+import { fillValueOf, keyboardStep, requestedRowOf, rowClickOf, scopedClickTargets } from './step-rules.js';
 import { createTypeSafeFetch } from './typesafe-transport.js';
 import type { ActionDecision, ActionRecord, CheckResult, Observation, StepCondition, StepIntent } from './types.js';
 
@@ -220,7 +220,18 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
         }
         // 填写值与上传地址只来自原文，选择方只决定落在哪个控件。
         if (fillValue !== undefined && !done('fill')) {
-          for (const target of observation.targets.filter(item => item.visible && !item.disabled && !item.readOnly && !item.date && ['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(item.role ?? '')).slice(0, 30)) {
+          const row = requestedRowOf(text);
+          // 先限定原文指定的数据行，避免表格外的输入框占满候选名额。
+          const rowTargets = row ? observation.targets.filter(item => item.tableRow?.position === row) : observation.targets;
+          /**
+           * 填写候选须同时满足以下条件：
+           * 1. 控件可见
+           * 2. 控件未禁用
+           * 3. 控件可编辑
+           * 4. 不属于日期控件
+           * 5. 类型支持文本或数值输入
+           */
+          for (const target of rowTargets.filter(item => item.visible && !item.disabled && !item.readOnly && !item.date && ['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(item.role ?? '')).slice(0, 30)) {
             options[`fill_${target.id}`] = `填写 ${target.role}「${target.name}」${target.control?.field ? `（字段：${target.control.field}）` : ''}${target.value ? `（当前值：${target.value}）` : ''}`;
           }
         }
