@@ -1,14 +1,14 @@
 # browser-test
 
-> **1.0.0 仅支持单应用 Web 测试。** 暂不支持微信小程序执行、跨应用流程和 MSW。
+> 支持单应用 Web 测试和微信开发者工具模拟器的部分场景。暂不支持真机、跨平台流程和 MSW。
 
-从 XMind、结构化用例或已保存的 browser-opt 流程生成并审阅 Gherkin，在 Chrome 中执行已确认的 `.feature` 文件。每次运行都会输出逐步报告、日志和截图。
+从 XMind、结构化用例或已保存的 browser-opt 流程生成并审阅 Gherkin，在 Chrome 或已打开的模拟器中执行已确认的 `.feature` 文件。每次运行都会输出逐步报告、日志和截图。
 
 执行 Web 需要 Node.js 24+、Chrome 与 agent-browser（兼容范围 `>=0.33.1 <0.35.0`），并配置 `TYPESAFE_API_KEY`。XMind 导入和草案审阅不需要浏览器或 TypeSafe；默认草案起草需调用方 Agent 持续处理文件请求，或通过 `--steps` 提供已起草步骤。
 
 Skill 入口也支持解释从大型 XMind 中截取的局部用例图片：Agent 只还原图中可见的层级、操作和预期，并将裁切或模糊内容标记为待确认。图片不经 CLI 导入；如需继续生成 Gherkin，由 Agent 将还原结果保存为与 `xmind list --json` 同构的 JSON，再用 `feature gen --cases`。需求文档、需求/界面截图、粘贴文本及表格、CSV、JSON 等数据资料也通过同一 `--cases` 通道：Agent 读取资料，依据明确需求提炼场景，以数据补齐对象、前提和比较基准，保留来源及缺口。CLI 不直接解析这些原始附件，页面现状不能作为正确预期。只有数据而缺少需求时保留预期待确认项。用户要求生成并执行时，完成审阅、确认地址及待确认项后继续 `run`。XMind 文件仍使用下方 CLI。
 
-请使用本仓库的 `browser-test-v1.0.0` 标签，在仓库根目录构建 CLI。npm 上的同名包属于其他项目。
+请使用本仓库的当前源码，在仓库根目录构建 CLI。npm 上的同名包属于其他项目。
 
 ```bash
 npm ci
@@ -26,9 +26,9 @@ node packages/browser-test/dist/cli/browser-test.js xmind list --xmind /path/to/
 - 生成时复用已确认地址，缺失或冲突时按页面集中请求用户确认；通过实际页面菜单、链接和按钮导航，无法唯一定位时请求确认或 BLOCKED。
 - 登录与验证码按需人工接管，不要求预先制作登录态文件。非交互可见浏览器需要接管时输出 `handoff-required` 和独立的 `signalFile`，人工完成后向该文件写入 `done` 恢复，写入 `q` 取消。恢复后重新核验登录前提；无头模式无法人工接管。信号文件仅恢复本轮会话；恢复后确认离开登录页才保存登录态。
 - 用例的数据前提仍须核对；当前不建设 mock 场景或要求业务代码接入。
-- 先打通单应用 Web 用例闭环，支持用例明确要求的创建、编辑、删除及确认步骤，再接入用户已打开的微信小程序；跨应用暂不执行。
+- 先打通单应用 Web 用例闭环，支持用例明确要求的创建、编辑、删除及确认步骤，另支持用户已打开的微信小程序；跨应用暂不执行。
 
-生成、解析与 Web 用例执行（首版）已实现，小程序与 MSW 仍为后续目标：
+Web 生成与执行示例
 
 ```bash
 node packages/browser-test/dist/cli/browser-test.js feature gen --xmind cases.xmind
@@ -315,3 +315,16 @@ profile 导入后首次确认已进入入口站点的非登录页面时保存；
 通过 Skill 执行时，Agent 会转达新场景、当前步骤、结果和受阻原因；长时间等待时至少每 30 秒更新一次，连续快速通过的步骤可合并反馈。
 
 草稿编辑以 `<草案>.preview.feature` 为唯一依据，支持通过 diff-review 调整完整内容。审阅和最终生成直接读取当前预览，保留步骤、SKU、业务库、注释及顺序，不读取旧临时 JSON。已有同名预览不会被新建草稿覆盖；目标文件存在且未指定覆盖或合并时保留预览并提示。待确认项以正文标记为准，不以文件头的历史计数为准。
+
+## 微信开发者工具模拟器
+
+使用本机 wechatide 0.4.2 和 Node.js 24+。配置 TYPESAFE_API_KEY，先在开发者工具内打开目标项目、登录业务账号并进入已确认页面。工具不会打开、刷新或编译项目。多项目须用绝对路径消歧。只有用户确认项目及当前构建为测试环境后，才能指定测试项目变量。
+
+```bash
+export BROWSER_TEST_MINIPROGRAM_TEST_PROJECT="/absolute/path/to/test-project"
+browser-test run .browser-test/features/example__miniprogram.feature --project "$BROWSER_TEST_MINIPROGRAM_TEST_PROJECT"
+```
+
+每个场景内写 `# 执行平台: miniprogram`，用登录证据和可见页面特征确认入口。默认平台为 Web。小程序禁止混用浏览器、登录态和窗口参数。
+
+模拟器已验证购买弹层的规格、数量、固定入口和明细行检查，以及两项售后商品的单选切换与结果核对。屏外内容和虚拟列表可能受阻。报告记录路由、页面栈和局部截图。使用 `--continue-on-failure` 时，断言未通过后只继续相邻断言，不再执行后续操作。

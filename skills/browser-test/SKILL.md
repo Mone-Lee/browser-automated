@@ -1,6 +1,6 @@
 ---
 name: browser-test
-description: 从 XMind 用例、browser-opt 流程、需求文档、截图及数据资料生成、审阅和执行 Gherkin，也支持列出或解释已有用例。适用于需求转测试、结合测试数据生成场景及 browser-test 执行请求；支持单应用 Web 执行与报告，小程序执行尚未实现。
+description: 从 XMind 用例、browser-opt 流程、需求文档、截图及数据资料生成、审阅和执行 Gherkin，也支持列出或解释已有用例。适用于需求转测试、结合测试数据生成场景及 browser-test 执行请求；支持单应用 Web 和微信开发者工具模拟器的部分用例执行与报告。
 ---
 
 # browser-test
@@ -187,8 +187,14 @@ CLI 在每个场景和步骤开始、阶段变化、步骤结果及场景结束�
 
 ## 能力边界
 
-请求 Web 执行或报告时，说明当前 `run` 支持单应用 Web 用例（含明确要求的写操作）：入口地址须写在用例的 Given 中，登录态默认从独立的 `.browser-test/states/`（或 `BROWSER_TEST_AUTH_STATE_DIR`）按入口 origin 与 profile 复用；自动文件缺失或失效时先尝试一次 Chrome profile（默认 `Default`，可用 `--profile` 指定），仍需登录时人工接管。`--state` 显式指定已有文件且不自动回退 profile；`--no-state` 禁用加载、保存和 profile 导入，与前两者互斥。profile 导入后进入入口站点的非登录页面，或接管恢复后离开登录页时保存（默认打开可见窗口，`--headless` 下无法接管），允许当前 When 步骤明确要求的创建、编辑、删除和确认操作；无原文依据、目标不唯一、证据不足或超出预算（每步 10 次动作、5 分钟）则 BLOCKED。写入命令报错后只核验、等待或停止，不自动重发；同一步骤的同名目标同类写操作不重复执行。Given 不擅自补造前提数据，Then 只取证，不自行添加清理步骤。产物在 `.browser-test/artifacts/<时间>/`（`result.json`、`report.md`、`trace.log`、`shots/`）。微信小程序执行与 MSW 尚未实现。不得用临时提示词、手写 feature、其他浏览器工具或模拟报告冒充该 CLI 的执行结果。
+请求 Web 执行或报告时，说明当前 `run` 支持单应用 Web 用例（含明确要求的写操作）：入口地址须写在用例的 Given 中，登录态默认从独立的 `.browser-test/states/`（或 `BROWSER_TEST_AUTH_STATE_DIR`）按入口 origin 与 profile 复用；自动文件缺失或失效时先尝试一次 Chrome profile（默认 `Default`，可用 `--profile` 指定），仍需登录时人工接管。`--state` 显式指定已有文件且不自动回退 profile；`--no-state` 禁用加载、保存和 profile 导入，与前两者互斥。profile 导入后进入入口站点的非登录页面，或接管恢复后离开登录页时保存（默认打开可见窗口，`--headless` 下无法接管），允许当前 When 步骤明确要求的创建、编辑、删除和确认操作；无原文依据、目标不唯一、证据不足或超出预算（每步 10 次动作、5 分钟）则 BLOCKED。写入命令报错后只核验、等待或停止，不自动重发；同一步骤的同名目标同类写操作不重复执行。Given 不擅自补造前提数据，Then 只取证，不自行添加清理步骤。产物在 `.browser-test/artifacts/<时间>/`（`result.json`、`report.md`、`trace.log`、`shots/`）。MSW 尚未实现。不得用临时提示词、手写 feature、其他浏览器工具或模拟报告冒充该 CLI 的执行结果。
 
-草案生成由当前 Agent 完成；`run` 的元素选择与页面、截图判定只使用 TypeSafe jev，不降级给当前 Agent。`run` 会启动浏览器，不读取业务源码及项目预设，不修改 browser-opt 的 Workflow。无需自行缩短登录条件或用系统标题代替用户身份和受保护页面内容。
+草案生成由当前 Agent 完成；`run` 的元素选择与页面、截图判定只使用 TypeSafe jev，不降级给当前 Agent。Web `run` 会启动浏览器，不读取业务源码及项目预设，不修改 browser-opt 的 Workflow。无需自行缩短登录条件或用系统标题代替用户身份和受保护页面内容。
 
 草稿编辑以 `<草案>.preview.feature` 为唯一依据，支持通过 diff-review 调整完整内容。审阅和最终生成直接读取当前预览，保留步骤、SKU、业务库、注释及顺序，不读取旧临时 JSON。已有同名预览不会被新建草稿覆盖；目标文件存在且未指定覆盖或合并时保留预览并提示。待确认项以正文标记为准，不以文件头的历史计数为准。
+
+## 微信小程序运行
+
+场景使用 `# 执行平台: miniprogram`，每个文件只允许一种平台。检查已打开的 wechatide 0.4.2 模拟器和已确认的入口页面可见特征。运行 `run <文件> --project <项目绝对路径>`，不传 Web 专用参数。多个候选不可猜测。仅在用户确认测试环境和项目后，给当前命令设置 `BROWSER_TEST_MINIPROGRAM_TEST_PROJECT` 为对应绝对路径，不从项目名推测环境。
+
+小程序沿用规则和 TypeSafe jev 判定。每次操作后重新取证，缺少商品行、勾选状态或固定位置依据时不得补判。已验证范围包括购买弹层明细和两项售后商品的单选切换。不得提交订单、付款或提交售后。报告区分实际通过、失败、受阻及未执行，分享前核对订单号、地址、电话和凭据脱敏。

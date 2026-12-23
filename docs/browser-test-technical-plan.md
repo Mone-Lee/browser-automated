@@ -1,6 +1,6 @@
 # browser-test 技术设计：Gherkin 驱动的 Web 与微信小程序测试
 
-> 更新基准：2026-12-12，依据当前源码核对。**browser-test 开发中，尚未发布 npm 包，仅支持仓库本地构建与联调，完整业务验收尚未完成。** 本文“已实现”表示代码进度，不表示发布状态。已实现多来源 Gherkin 生成与审阅、受限语法解析、单应用 Web 执行、登录态复用、人工接管与证据报告。当前 CLI 采用规则解释步骤及 TypeSafe jev 选择与判定，不使用当前 Agent 运行时兜底。小程序与 MSW 尚未实现；5.5 保留历史验收，不能视为当前版本重新通过。本文更新未执行真实业务流程。另见[包 README](../packages/browser-test/README.md)与[开发记录](browser-test-development.md)。
+> 更新基准：2026-12-12，依据当前源码核对。**browser-test 开发中，尚未发布 npm 包，仅支持仓库本地构建与联调，完整业务验收尚未完成。** 本文“已实现”表示代码进度，不表示发布状态。已实现多来源 Gherkin 生成与审阅、受限语法解析、单应用 Web 执行、登录态复用、人工接管与证据报告。当前 CLI 采用规则解释步骤及 TypeSafe jev 选择与判定，不使用当前 Agent 运行时兜底。小程序已接入开发者工具模拟器，业务验收仍在进行，MSW 尚未实现；5.5 保留历史验收，不能视为当前版本重新通过。本文更新未执行真实业务流程。另见[包 README](../packages/browser-test/README.md)与[开发记录](browser-test-development.md)。
 
 ## 1. 背景与目标
 
@@ -64,7 +64,7 @@ flowchart TB
         CT[control-actions.ts<br/>控件动作与结果核验]
         EX[executor.ts<br/>步骤意图 / 动作校验 / 完成条件]
         BR[browser.ts<br/>Web 适配]
-        WX[wechatide.ts<br/>小程序适配，尚未实现]
+        WX[wechatide.ts<br/>模拟器适配]
         TJ[typesafe-judge.ts<br/>TypeSafe jev 适配]
         VD[verdict.ts<br/>规则优先，AI 兜底]
         RP[report.ts<br/>result.json / report.md]
@@ -199,17 +199,14 @@ sequenceDiagram
     C-->>U: 0=PASS，1=FAIL，2=BLOCKED 或工具错误
 ```
 
-### 3.3 执行：run（微信小程序，尚未实现）
+### 3.3 执行：run（微信小程序，部分支持）
 
-小程序沿用相同的解析、逐步执行、判定与报告流程，只替换环境准备和执行适配器：
+小程序复用 Gherkin 审阅、步骤规则、TypeSafe jev 判定和报告。运行前按平台选择执行器，分别处理 Web 地址与小程序页面入口。
 
-1. `wechatide.ts` 先调用 `check_devtools_status`，`--skill-version` 取自当前安装 `skill.yaml` 的 `version`；返回 `openid` 且无 `warning` 才继续，同一运行中不重复检查。同时校验开发者工具不低于 Nightly Electron Build 2.02.2607032，服务端口已开启；未登录或首次 `clientName` 授权弹窗进入 HANDOFF，未确认前不执行其他工具。
-2. 连接用户已打开的小程序，通过运行时信息核对当前项目、页面和运行时；未打开目标项目或无法确认时，请用户打开或确认后继续。不读取业务源码或要求配置项目路径映射。
-3. 在现有环境中核对用例的数据前提，缺少数据时 BLOCKED，不自动构造 mock 或修改业务工程。
-4. 页面操作使用 automator 的导航、页面、元素和视口类工具；每个动作前后重新查询页面和目标元素。工具名与参数以安装包 `miniprogram-tools/references/tools.yaml` 的 `inputSchema` 为准，不凭记忆编写。
-5. 失败时按需通过 debugger 类工具读取 console、network 并截图补充证据，不以刷新或重试掩盖原始失败。模拟器可见不等于业务页面可用，进入步骤前须核对页面实际状态。
-
-`browser-test` 运行器以命令行调用 `wechatide`（`-c <clientName> -t <tool> --<field> value`，object／array 参数通过 `--<field>-file` 传 JSON 文件，运行后清理临时文件），确保每次调用的工具和参数明确；`wechatide` 返回 `pending + taskId` 时保留任务信息并遵守官方异步任务协议。交互式 Agent 可按下方配置通过 MCP 直接使用同一组 DevTools 能力。登录等会阻塞执行的任务进入 HANDOFF；写操作、上传等动作不因超时或状态未知而重复发起。
+1. 本机使用 wechatide 0.4.2，通过 `check_wechatide_status` 检查版本、授权和登录状态。
+2. 只连接用户已打开的项目。解析项目绝对路径，核对当前页、业务身份和数据前提，不读取业务源码、不改项目配置、不自动构造数据。
+3. 每个场景重新确认入口。动作前核对最新观测中的唯一目标，动作后重新采集页面证据。
+4. 通过 `wechatide` CLI 操作模拟器并采集局部截图。已实测购买弹层明细检查和两项售后商品的单选切换。
 
 ### Agent MCP 配置（Copilot 与 Codex）
 
@@ -326,7 +323,7 @@ XMind 用例不定义独立的 `caseId`。原文已有编号时，它仍作为�
 3. 同批复用：将相同应用、页面及环境的地址问题合并提问一次，用户提供或选定后应用于本批所有对应场景。当前用例已写明不同地址时保留原文并展示差异，不静默覆盖。
 4. 历史复用与冲突：历史记录只有一个符合条件的地址时直接复用，在生成结果中展示来源文件、场景及受影响用例；存在多个不同地址时列出候选和来源，让用户选择一次或输入新地址。选择仅作用于本批对应场景，不回写历史用例；未解决的冲突保留地址 TODO。
 5. 落盘与追溯：复用地址仍作为 Given 前置条件写入每个场景，用 `# 访问页面: …` 注释保存应用、页面、环境及 Gherkin 中已确认的实际 URL，供下次生成核对和复用地址；它与用于来源定位的 `# source` 注释及场景标题彼此独立，不是执行标签。随整体 diff 确认，不为每个场景重复询问。地址仍缺失时遵循 4.1 的草案与 TODO 规则。
-6. CLI 入口：`feature addresses <草案名>` 复用并列出剩余地址分组；加 `--id <编号> --url <完整地址>` 确认整组，页面身份不明确时同时提供 `--application`、`--page` 和可选的 `--environment`。每次读取 `.browser-test/features/` 中的最新预览，不维护独立草案 JSON；终端交互生成使用相同逻辑。小程序通过草案的 `platform: "miniprogram"` 跳过 Web 地址确认，仅支持起草，尚不能执行。
+6. CLI 入口：`feature addresses <草案名>` 复用并列出剩余地址分组；加 `--id <编号> --url <完整地址>` 确认整组，页面身份不明确时同时提供 `--application`、`--page` 和可选的 `--environment`。每次读取 `.browser-test/features/` 中的最新预览，不维护独立草案 JSON；终端交互生成使用相同逻辑。小程序通过草案的 `platform: "miniprogram"` 跳过 Web 地址确认，执行时使用已打开的开发者工具模拟器。
 
 例如，同一应用中的两个用例都进入“供应链商品库管理列表”，分别切换“售卖中”和“待平台售卖”页签：只确认一次列表入口地址，各自的页签操作继续保留。后续生成同一应用、页面及环境的用例时，可直接复用该已确认地址。若现有场景只有页面名称、尚未写入 URL，则首次仍需补充一次。
 
@@ -767,7 +764,7 @@ CLI 当前运行目录保留四类产物，避免为执行计划等内部状态�
 
 上述片段省略前序已执行步骤，仅用于展示结果字段；实际报告不得省略。后续 MSW 设计中 `dataMode` 为 `msw`，另记录绑定文件、模拟场景及版本、映射依据、worker 就绪状态、请求命中和清理结果，复现命令包含 `--data-binding`。凭证不进入日志，证据只保留判定所需的脱敏字段。报告首页将“真实环境验证”和“模拟数据下的前端验证”明确区分。
 
-后续小程序结果计划使用相同结构，并在 `environment` 中记录项目路径摘要、当前页、Skill 版本关系、开发者工具版本、基础库版本和构建标识。无法取得的字段明确记为 unavailable，不推断或伪造；`runtime` 固定记录为 `devtools`，避免把模拟器结果误认为真机结果。
+小程序结果在 `environment` 中记录入口和实际路由，`devtools` 中记录项目名称、技能版本关系及基础库版本。取不到的开发者工具版本和构建标识为 `unavailable`。运行环境为 `devtools`，仅覆盖模拟器。
 
 排查路径：看 `report.md` 的失败步骤 → 看截图与 `actual` → 需要时查 `trace.log`。当前退出码约定为 `0 = PASS`，`1 = FAIL`，`2 = BLOCKED 或工具错误`。
 
@@ -788,7 +785,7 @@ CLI 当前运行目录保留四类产物，避免为执行计划等内部状态�
 | `browser.ts` | 通过 browser-core 执行原子动作，采集快照、正文、表格行与截图，并提供 `BrowserPort` 接口供替换 |
 | `model.ts` | 调用方 AI 接口与本地文件通道，CLI 用于草案生成；运行时解释与判定回退仅供显式注入 model 的库调用；不读取调用方模型凭据 |
 | `typesafe-judge.ts` | 使用 TypeSafe SDK 调用 jev，选择普通页面元素并判定页面或截图条件；结论与已有证据绑定，服从剩余时间预算 |
-| `wechatide.ts`（尚未实现） | 计划调用微信开发者工具官方 Skills，完成环境门禁、小程序操作、观测与调试取证 |
+| `wechatide.ts`、`miniprogram.ts`、`mini-executor.ts` | 调用微信开发者工具 0.4.2，完成环境门禁、小程序操作、观测与调试取证 |
 | `browser.ts` / `browser-core/auth-state.ts`（已实现） | 按入口 origin 与 profile 选择登录态，支持配置回退、复核及保存；与 `browser-opt` 共用底层规则与文件格式，默认目录独立 |
 | `verdict.ts` | 确定性规则优先，AI 判断兜底，统一输出 PASS／FAIL／BLOCKED；采集不完整时不下“不存在”类结论 |
 | `report.ts` | 创建运行目录，生成 `result.json`、`report.md` 与失败步骤摘要 |
