@@ -1,7 +1,9 @@
 /** 小程序步骤循环。仅用当前页证据解释前提，每个操作最多发出一次，再独立观测响应。 */
+import { DomUtils } from 'htmlparser2';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ExecutionContext, SemanticStep } from './executor.js';
+import { miniRows, ancestors } from './miniprogram.js';
 import { miniRule } from './step-rules.js';
 import { miniCandidates } from './control-actions.js';
 import { judgeMini } from './verdict.js';
@@ -37,6 +39,7 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
     let page = observe();
     const before = mini.snapshot!;
     const { text, nodes, visible, read } = before;
+    const has = (value: string) => text.includes(value);
     if (mini.pageId !== undefined && mini.pageId !== before.page.pageId) throw new Error('步骤之间页面已切换');
     mini.pageId = before.page.pageId;
     const facts: Record<string, unknown> = { route: page.url, layer: !!before.layer };
@@ -87,6 +90,76 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
         if (!items.length) throw new Error('入口页面特征不匹配');
         facts.text = items.map(() => values[0]);
         if (kind === 'page') ctx.entryUrl = values[0];
+        break;
+      }
+      case 'fixed': {
+        const candidates = page.targets.filter(target => target.name === values[0]);
+        if (candidates.length !== 1) throw new Error('未定位唯一底部入口');
+        const node = before.targets.get(candidates[0].id)!;
+        const chain = [node, ...ancestors(node)];
+        if (chain.some(item => item.name === 'scroll-view')) throw new Error('入口位于内容滚动区内，缺少独立固定证据');
+        const scroll = nodes.filter(item => item.name === 'scroll-view' && visible(item));
+        const bottom = scroll.map(item => before.boxes.get(item.attribs.id)!.bottom);
+        const anchor = chain.find(item => /^(fixed|sticky)$/u.test(before.boxes.get(item.attribs.id)?.position ?? ''));
+        const panel = before.boxes.get(before.layer!.attribs.id);
+        if (!anchor || !panel) throw new Error('缺少固定布局或滚动前后位置证据');
+        const box = before.boxes.get(node.attribs.id)!;
+        if (!scroll.length || bottom.some(value => value > box.top + 1)) throw new Error('缺少滚动区与底部入口的相对位置证据');
+        facts.position = before.boxes.get(anchor.attribs.id)?.position;
+        facts.outsideScroll = true;
+        facts.scrollBottom = bottom;
+        facts.entryTop = box.top;
+        facts.panelBottom = panel.bottom;
+        const shot = join(ctx.shotsDir, page.id + '.png');
+        await mini.capture(box, shot, true);
+        page.shot = shot;
+        facts.bottomGap = panel.bottom - box.bottom;
+        facts.entry = values[0];
+        matches = box.bottom <= panel.bottom && box.top >= panel.bottom - (panel.bottom - panel.top) / 3;
+        break;
+      }
+      case 'spec': {
+        const groups = nodes.filter(node => /(?:sku|spec|option)[-_]*(?:items|values|options)\b/iu.test(node.attribs.class));
+        const options = groups.length === 1 ? groups[0].children.filter(DomUtils.isTag)
+          : nodes.filter(node => /(?:sku|spec|option)[-_]*(?:item|value|option)\b/iu.test(node.attribs.class));
+        if (options.length !== 1 || !has(values.at(-1)!)) throw new Error('规格分组或唯一性无法确认');
+        const option = options[0];
+        const group = ancestors(option).find(parent => /(?:sku|spec|option)[-_](?:list|group)/iu.test(parent.attribs.class));
+        if (!visible(option) || !group) throw new Error('缺少可见规格分组');
+        if (!read(group).includes(values.at(-1)!)) throw new Error('分组名称不匹配');
+        if (!/active|selected|checked/iu.test(option.attribs.class) && option.attribs['aria-selected'] !== 'true') throw new Error('唯一规格未确认选中');
+        const spec = read(option)[0];
+        if (!spec) throw new Error('规格值为空');
+        facts.group = values.at(-1);
+        facts.selected = spec;
+        facts.count = options.length;
+        break;
+      }
+      case 'quantity': {
+        const inputs = nodes.filter(node => node.name === 'input' && visible(node));
+        if (inputs.length !== 1 || !has(values[0])) throw new Error('数量控件缺失或不唯一');
+        const input = inputs[0];
+        facts.quantity = before.boxes.get(input.attribs.id)?.value ?? input.attribs.value;
+        if (facts.quantity == null) throw new Error('无法回读数量');
+        matches = String(facts.quantity) === values[1];
+        break;
+      }
+      case 'rows': {
+        const labels = values.filter(value => !/^\d+$/u.test(value));
+        const rows = miniRows(before, mini.choices.length ? mini.choices : labels);
+        const names = rows.map(row => row.name);
+        facts.rows = rows.map(({ name, price, quantity, checked }) => ({ name, price, quantity, checked }));
+        if (!before.layer) throw new Error('未确认活动明细弹层');
+        const panel = nodes.find(item => /(?:^|[-_])sheet(?: |$)/u.test(item.attribs.class) && visible(item));
+        if (panel && !/地址|收货人|电话|二维码|凭证|\d{7,}/u.test(text.join(' '))) {
+          const shot = join(ctx.shotsDir, page.id + '.png');
+          await mini.capture(before.boxes.get(panel.attribs.id)!, shot, true);
+          page.shot = shot;
+        }
+        const quantity = /^\d+$/u.test(values.at(-1)!) ? values.pop() : undefined;
+        matches = JSON.stringify(names.sort()) === JSON.stringify(values.sort());
+        if (quantity && rows.some(row => !row.quantity)) throw new Error('数量证据不足');
+        if (quantity) matches = matches && rows.every(row => row.quantity === quantity);
         break;
       }
       case 'tap': {
