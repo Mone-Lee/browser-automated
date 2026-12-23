@@ -23,6 +23,8 @@ import { EDIT_KEYS, PAGE_KEYS } from './step-rules.js';
 import { canScrollContainer, findUploadTarget, uploadPreviewIdentities } from './control-actions.js';
 
 export interface BrowserPort {
+  /** 仅模拟器提供项目摘要和页面特征，网页端沿用原有生命周期。 */
+  mini?: import('./miniprogram.js').MiniSession;
   /** 采集页面和可选截图。按业务行点击时，在裁剪前查找指定列的全部匹配行。 */
   observe(id: string, shotPath?: string, visual?: boolean, rowClick?: RowClick): Observation;
   /** 只读检查页面加载标识，不采集快照或截图；未识别到标识不代表业务条件成立。 */

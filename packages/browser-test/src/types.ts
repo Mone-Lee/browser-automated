@@ -299,6 +299,8 @@ export interface TableView {
 /** 一次实际观测；证据编号形如 o3-text，可在 result.json 中回查。 */
 export interface Observation {
   id: string;
+  /** 小程序使用无查询参数的实际路由，页面编号用于区分同路由实例。 */
+  page?: { path: string; pageId: number; stack: string[] };
   capturedAt: string;
   url: string;
   shot?: string;
@@ -393,15 +395,16 @@ export interface EvidenceRecord {
   shot?: string;
 }
 
-/** run 的完整结果，写入 result.json；首期只有 Web 真实环境。 */
+/** run 的完整结果，写入 result.json；运行平台与执行环境配对记录。 */
 export interface FeatureResult {
   feature: string;
   featureDigest: string;
   environment: { declaredUrl?: string; actualUrl?: string; source: 'feature' };
   /** 仅记录登录态来源、加载及接管保存结果，不包含凭证或命令原始输出。 */
   authState?: string[];
-  platform: 'web';
-  runtime: 'browser';
+  platform: 'web' | 'miniprogram';
+  runtime: 'browser' | 'devtools';
+  devtools?: Record<string, string>;
   dataMode: 'real';
   status: Verdict;
   scenarios: ScenarioResult[];
