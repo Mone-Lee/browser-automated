@@ -253,3 +253,17 @@ export function aggregate(checks: CheckResult[]): Verdict {
   if (checks.some(item => item.status === 'FAIL')) return 'FAIL';
   return 'BLOCKED';
 }
+
+/** 小程序只提交局部脱敏事实。宿主已确认的矛盾不能被模型改判为通过。 */
+export async function judgeMini(judge: JudgeClient, original: string, observation: Observation, expected: string, matches: boolean, timeoutMs: number) {
+  const evidence = observation.evidence.slice(-1);
+  try {
+    const evidenceKind = evidence[0].source === 'screenshot' ? 'visual' : 'page';
+    const check = await judge.judge({ step: original, condition: expected, evidenceKind, observation: { ...observation, evidence, targets: [] } }, timeoutMs);
+    if (check.status === 'BLOCKED' || !check.evidenceIds.includes(evidence[0].id)) throw new Error('证据不足');
+    return { ...check, by: 'typesafe' as const, conditionId: 'c1', status: matches ? check.status : 'FAIL' as const };
+  } catch (error) {
+    if (error instanceof Error && error.message === '证据不足') return undefined;
+    throw new JudgeUnavailableError(error instanceof Error ? error.message : '判定调用失败');
+  }
+}
