@@ -15,9 +15,9 @@ import type { EvidenceRecord, FeatureResult, Observation, ScenarioResult, StepIn
 
 export interface RunOptions {
   port: BrowserPort;
-  /** 由调用方注入当前 AI；CLI 使用本地请求文件交回发起任务的 Agent。 */
+  /** 自定义网页调用方可以注入模型，命令行执行不使用此通道。 */
   model?: ModelClient;
-  /** 可选的 TypeSafe 判定客户端；缺失或调用失败时由 model 中的当前 Agent 兜底。 */
+  /** 命令行只使用判定服务，服务失败后停止运行。 */
   judge?: JudgeClient;
   /** feature 文件内容摘要，写入结果便于核对运行的是哪一版。 */
   digest: string;
@@ -25,7 +25,7 @@ export interface RunOptions {
   runsDirectory: string;
   /** 复现命令中展示的 feature 路径。 */
   featureArgument: string;
-  /** 为 true 时步骤 FAIL 或 BLOCKED 后仍继续执行同场景后续步骤；默认遇到首个非 PASS 即停止。 */
+  /** 网页可继续后续步骤，小程序仅允许继续相邻只读断言。 */
   continueOnFailure?: boolean;
   /** 每步限制；默认 10 次动作、60 秒、20 轮决策。 */
   limits?: { maxActions?: number; stepMs?: number; maxRounds?: number };
@@ -82,14 +82,18 @@ async function trackProgress<T>(label: string, log: (line: string) => void, task
 
 /** 运行一个已解析的 feature，写出 result.json、report.md、trace.log 与 shots/，返回结果与运行目录。 */
 export async function runFeature(feature: ParsedFeature, options: RunOptions): Promise<{ result: FeatureResult; directory: string }> {
+  const mini = options.port.mini;
+  if (feature.scenarios.some(item => (item.platform === 'miniprogram') !== Boolean(mini))) throw new Error('场景平台与执行器不匹配');
   const directory = await createRunDirectory(options.runsDirectory);
   const tracePath = join(directory, 'trace.log');
   const authState: string[] = [];
   const trace = (line: string) => {
     if (line.startsWith('auth-state-')) authState.push(line);
+    if (mini) line = mini.redact(line);
     appendFileSync(tracePath, `${new Date().toISOString()} ${line}\n`);
   };
   const log = (line: string) => {
+    if (mini) line = mini.redact(line);
     trace(`progress ${line}`);
     options.log?.(line);
   };
@@ -137,10 +141,12 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
     // 入口是执行的硬前提：缺少地址不猜测，整个场景 BLOCKED。
     const entryOrigins = [...new Set(steps?.flatMap(step => entryUrlOf(step) ?? []).map(url => originOf(url) ?? url))];
     const blockReason = !steps ? '步骤以 And 开头，无法确定所属阶段'
+      : mini ? mini.begin(steps)
       : !entryOrigins.length ? '场景缺少已确认的入口地址，请先在用例中补充'
       : entryOrigins.length > 1 ? `同一场景出现多个应用入口（${entryOrigins.join('、')}），首期每个场景只执行一个应用`
       : undefined;
     if (blockReason) {
+      if (mini) abortReason = blockReason;
       const first = scenario.steps[0];
       const blocked: StepResult = { source: { file: feature.file, scenario: scenario.title, line: first.line, original: `${first.keyword} ${first.text}` }, execution: 'executed', status: 'BLOCKED', durationMs: 0, reason: blockReason, actions: [], checks: [] };
       log(`${label} 执行受阻 BLOCKED：${blockReason}；其余 ${scenario.steps.length - 1} 个步骤未执行`);
@@ -150,7 +156,7 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
 
     // 同一 feature 的步骤意图只在首个可执行场景前批量预热一次，避免各场景重复请求模型。
     // 仅预热语义完整且入口同源的场景；多入口或缺入口的用例会在各自执行时按既有门禁返回 BLOCKED，不能混入同一批上下文。
-    if (!intentsPrepared && model) {
+    if (!mini && !intentsPrepared && model) {
       intentsPrepared = true;
       const items = feature.scenarios.flatMap(item => {
         const semanticSteps = withSemantics(item.steps);
@@ -170,8 +176,10 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
     };
     const results: StepResult[] = [];
     let stopped: string | undefined;
+    let assertionsOnly = false;
     for (const [stepIndex, step] of steps!.entries()) {
       const stepLabel = `${label} [步骤 ${stepIndex + 1}/${steps!.length}，第 ${step.line} 行] ${step.keyword} ${step.text}`;
+      if (assertionsOnly && step.semantic !== 'Then') stopped = '前序断言未通过，不再执行后续操作';
       if (stopped) {
         results.push(notRun(step, stopped));
         log(`${stepLabel} 未执行：${stopped}`);
@@ -201,11 +209,19 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
       if (result.execution === 'executed') {
         log(`${stepLabel} ${result.status === 'PASS' ? '执行成功' : result.status === 'FAIL' ? '执行失败' : '执行受阻'} ${result.status}（${(result.durationMs / 1000).toFixed(1)} 秒）${result.reason ? `：${result.reason}` : ''}`);
         if (abortReason) stopped = abortReason;
-        else if (result.status !== 'PASS' && !options.continueOnFailure) stopped = `同场景第 ${step.line} 行${result.status === 'FAIL' ? '断言失败' : '被阻塞'}`;
+        else if (result.status !== 'PASS') {
+          const reason = `同场景第 ${step.line} 行${result.status === 'FAIL' ? '断言失败' : '被阻塞'}`;
+          if (!options.continueOnFailure) stopped = reason;
+          else if (mini) {
+            if (step.semantic === 'Then') assertionsOnly = true;
+            else stopped = reason;
+          }
+        }
       }
     }
     declaredUrl ??= context.entryUrl;
     const status = overall(results.flatMap(item => item.execution === 'executed' ? [item.status] : []));
+    if (mini && status !== 'PASS') abortReason ??= '上游场景未通过，禁止沿用未验证的页面和数据';
     scenarios.push({ title: scenario.title, status, steps: results });
     log(`${label} 场景结束 ${status}；通过 ${results.filter(item => item.execution === 'executed' && item.status === 'PASS').length}/${results.length}，未执行 ${results.filter(item => item.execution === 'not-run').length}`);
   }
@@ -214,21 +230,27 @@ export async function runFeature(feature: ParsedFeature, options: RunOptions): P
   const referenced = new Set(scenarios.flatMap(item => item.steps.flatMap(step => step.execution === 'executed'
     ? [...step.checks.flatMap(check => check.evidenceIds), ...step.actions.map(action => `${action.afterObservationId}-url`)]
     : [])));
-  const evidence = [...observations.values()].flatMap(observation => [...referenced].filter(id => id.startsWith(`${observation.id}-`)).flatMap(id => compactEvidence(observation, id) ?? []));
+  const evidence = [...observations.values()].flatMap(observation => (mini ? observation.evidence.map(item => item.id) : [...referenced]).filter(id => id.startsWith(`${observation.id}-`)).flatMap(id => compactEvidence(observation, id) ?? []));
   const firstObservation = observations.values().next().value as Observation | undefined;
   const result: FeatureResult = {
     feature: feature.file,
     featureDigest: options.digest,
     environment: { declaredUrl, actualUrl: firstObservation?.url, source: 'feature' },
     authState,
-    platform: 'web',
-    runtime: 'browser',
+    platform: mini ? 'miniprogram' : 'web',
+    runtime: mini ? 'devtools' : 'browser',
+    ...(mini ? { devtools: mini.info } : {}),
     dataMode: 'real',
     status: overall(scenarios.map(item => item.status)),
     scenarios,
     evidence,
-    rerun: `browser-test run ${options.featureArgument}${options.continueOnFailure ? ' --continue-on-failure' : ''}`,
+    rerun: `browser-test run ${options.featureArgument}${mini ? ' --project "<已确认项目绝对路径>"' : ''}${options.continueOnFailure ? ' --continue-on-failure' : ''}`,
   };
-  await writeReport(directory, result);
-  return { result, directory };
+  // 只处理字符串值，保留时间目录、证据路径和用例指纹。
+  const safe = mini ? JSON.parse(JSON.stringify(result, (key, value) => {
+    if (typeof value !== 'string' || ['featureDigest', 'shot'].includes(key)) return value;
+    return mini.redact(value);
+  })) as FeatureResult : result;
+  await writeReport(directory, safe);
+  return { result: safe, directory };
 }

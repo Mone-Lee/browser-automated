@@ -440,6 +440,7 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
 
 /** 执行一个步骤，返回带来源行号、动作链和检查结果的 StepResult；任何异常都转成 BLOCKED。 */
 export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Promise<StepResult> {
+  if (ctx.port.mini) return (await import('./mini-executor.js')).executeMiniStep(step, ctx);
   const source: StepIntent['source'] = { file: ctx.file, scenario: ctx.scenario, line: step.line, original: `${step.keyword} ${step.text}` };
   const rowClick = step.semantic === 'When' ? rowClickOf(step.text) : undefined;
   const clickKind = step.semantic === 'When' ? singleClickKind(step.text) : undefined;

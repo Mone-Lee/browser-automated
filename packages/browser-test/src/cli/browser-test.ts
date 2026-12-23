@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** 提供 XMind 导入、多来源用例引导生成、Gherkin 解析与 Web 用例执行（run）入口。 */
+/** 提供 XMind 导入、多来源用例引导生成、Gherkin 解析与网页、小程序用例执行（run）入口。 */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -30,7 +30,7 @@ const help = `browser-test ${VERSION}
   browser-test feature rules
   browser-test feature todos <草案名> [--id <编号>]
   browser-test feature resolve <草案名> <编号> keep|delete|"<Given|When|Then|And 完整步骤>"
-  browser-test run <feature 文件> [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]
+  browser-test run <feature 文件> [--project <小程序项目绝对路径>] [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]
   browser-test reply <agent-request 中的 responseFile> --select <目标编号> [--value <原文中的填写值>] | --blocked <原因> | --handoff <说明> | --result <JSON> | --result-file <JSON 文件>
   browser-test --help
   browser-test --version
@@ -46,8 +46,8 @@ feature gen 默认支持逐项交互确认；--draft 在 .browser-test/features/
 审阅差异只输出到终端；默认不覆盖已有 feature，--merge 保留已有同名场景并追加缺失场景，--overwrite 整体覆盖。最终写入成功后自动删除草案预览。
 通过 --cases 生成的 feature 文件名追加来源后缀，避免不同资料整理的用例与同模块的 XMind 用例冲突。
 生成阶段按应用、页面和环境复用 .browser-test/features/ 中的已确认地址；缺失或冲突用 feature addresses 集中确认，确认一次应用于同页用例。
-run 仅支持单应用 Web 执行，暂不支持微信小程序和跨应用流程。步骤由规则解释，页面元素选择与判定只使用 TypeSafe jev（必须设置 TYPESAFE_API_KEY），不会转给当前 Agent，TypeSafe 任一次调用失败即中止整次运行；规则无法解释的句式直接受阻；默认打开可见窗口以便登录接管，--headless 下无法接管。产物写入 .browser-test/artifacts/<时间>/（result.json、report.md、trace.log、shots/）。退出码：0=PASS、1=FAIL、2=BLOCKED 或工具错误。
-run 默认在步骤 FAIL 或 BLOCKED 后停止同场景后续步骤；--continue-on-failure 则继续执行其余步骤（适用于步骤互不依赖的用例），场景结论仍按实际结果汇总。
+run 支持单应用 Web 或已打开的微信开发者工具模拟器。步骤由规则解释，页面元素选择与判定只使用 TypeSafe jev（必须设置 TYPESAFE_API_KEY），不会转给当前 Agent，TypeSafe 任一次调用失败即中止整次运行；规则无法解释的句式直接受阻；默认打开可见窗口以便登录接管，--headless 下无法接管。产物写入 .browser-test/artifacts/<时间>/（result.json、report.md、trace.log、shots/）。退出码：0=PASS、1=FAIL、2=BLOCKED 或工具错误。
+run 默认在步骤 FAIL 或 BLOCKED 后停止同场景后续步骤；--continue-on-failure 则继续执行其余步骤（适用于步骤互不依赖的用例），场景结论仍按实际结果汇总。小程序仅允许在断言未通过后继续相邻断言。
 run 默认清理之前登记的托管窗口，再启动新会话；--keep-previous-browser 保留旧窗口及其记录，后续默认运行仍会统一清理。
 run 默认按入口 origin 查找 BROWSER_TEST_AUTH_STATE_DIR 或 .browser-test/states/ 中的登录态；缺失或失效时尝试一次 Chrome Default 配置，可用 --profile 指定其他配置。--state 指定已有文件且不自动回退配置；--no-state 禁用加载、保存及配置导入，与 --state、--profile 互斥。导入后仍须核验页面，未登录则人工接管。
 agent-request 包含 requestFile、responseFile、id 和 expiresAt。读取请求中的 system 与 input，使用当前 AI 生成结果，
@@ -249,8 +249,9 @@ async function generate(args: string[]): Promise<void> {
   }
 }
 
-/** 解析 feature（含待确认项阻断）后在真实 Web 环境按用例执行；退出码 0=PASS、1=FAIL、2=BLOCKED 或工具错误。 */
+/** 解析 feature（含待确认项阻断）后在对应平台按用例执行；退出码 0=PASS、1=FAIL、2=BLOCKED 或工具错误。 */
 async function runFeatureCommand(args: string[]): Promise<void> {
+  let project: string | undefined;
   let headless = false;
   let keepPreviousBrowser = false;
   let continueOnFailure = false;
@@ -260,7 +261,12 @@ async function runFeatureCommand(args: string[]): Promise<void> {
   const files: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
-    if (argument === '--headless') headless = true;
+    if (argument === '--project') {
+      const path = args[++index];
+      if (!path || !isAbsolute(path)) throw new Error('--project 需要绝对路径');
+      if (project) throw new Error('--project 不能重复');
+      project = path;
+    } else if (argument === '--headless') headless = true;
     else if (argument === '--keep-previous-browser') keepPreviousBrowser = true;
     else if (argument === '--continue-on-failure') continueOnFailure = true;
     else if (argument === '--no-state') noState = true;
@@ -278,8 +284,12 @@ async function runFeatureCommand(args: string[]): Promise<void> {
   if (statePath && noState) throw new Error('--state 与 --no-state 不能同时使用');
   if (profile && noState) throw new Error('--profile 与 --no-state 不能同时使用');
   if (statePath && !(await stat(statePath)).isFile()) throw new Error('--state 必须指定已存在的登录态文件');
-  if (files.length !== 1) throw new Error('用法：browser-test run <feature 文件> [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]');
+  if (files.length !== 1) throw new Error('用法：browser-test run <feature 文件> [--project <小程序项目绝对路径>] [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]');
   const feature = await parseFeatureFile(files[0]);
+  const mini = feature.scenarios[0].platform === 'miniprogram';
+  const webOptions = [headless, statePath, profile, noState, keepPreviousBrowser];
+  if (mini && webOptions.some(Boolean)) throw new Error('小程序不支持 Web 浏览器或登录态参数');
+  if (!mini && project) throw new Error('Web 用例不支持 --project');
   /**
    * 将用例内容的稳定指纹写入运行产物，便于后续核对报告对应的 feature 版本。
    * 
@@ -290,8 +300,9 @@ async function runFeatureCommand(args: string[]): Promise<void> {
   if (!process.env.TYPESAFE_API_KEY) throw new Error('run 需要设置 TYPESAFE_API_KEY：页面元素选择与判定只使用 TypeSafe jev，不会转给当前 Agent');
   const judge: JudgeClient = createTypeSafeJudge(message => console.error(`TypeSafe jev 调用失败：${message}`));
   console.log(`判定模型：TypeSafe jev（${process.env.TYPESAFE_DEFAULT_MODEL?.trim() || 'jev-latest'}；仅使用 TypeSafe，失败即中止）`);
-  const { createBrowserPort } = await import('../browser.js');
-  const port = createBrowserPort({ headless, timeoutMs: 30_000, statePath, noState, profile, keepPreviousBrowser });
+  const port = mini
+    ? (await import('../miniprogram.js')).createMiniPort(project)
+    : (await import('../browser.js')).createBrowserPort({ headless, timeoutMs: 30_000, statePath, noState, profile, keepPreviousBrowser });
   try {
     const { result, directory } = await runFeature(feature, {
       port, judge, digest, featureArgument: files[0], continueOnFailure, limits: { stepMs: 300_000 },
