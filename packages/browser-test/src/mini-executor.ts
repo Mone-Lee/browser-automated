@@ -37,6 +37,15 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
     const { kind, values } = rule;
     const saved = new Map(mini.facts);
     let page = observe();
+    if (kind === 'order') {
+      const snapshot = mini.snapshot!;
+      const row = snapshot.nodes.find(node => /info-row/u.test(node.attribs.class));
+      if (row && !snapshot.visible(row)) {
+        mini.reveal(row);
+        await delay(400);
+        page = observe();
+      }
+    }
     const before = mini.snapshot!;
     const { text, nodes, visible, read } = before;
     const has = (value: string) => text.includes(value);
@@ -72,6 +81,16 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
         facts.loginPrompt = false;
         facts.testEnvironment = mini.info.environment;
         if (step.text.includes('测试环境') && !mini.info.environment) throw new Error('未确认测试项目');
+        break;
+      }
+      case 'order': {
+        const row = nodes.find(node => /info-row/u.test(node.attribs.class) && visible(node));
+        const fields = row && read(row);
+        if (fields?.[0] !== '订单编号' || fields[1] !== values[0]) throw new Error('当前订单编号无法核实或不匹配');
+        if (!has(values[1]) || !/detail/iu.test(page.url)) throw new Error('订单详情或指定商品不匹配');
+        ctx.entryUrl = '指定编号的详情页';
+        facts.order = fields[1];
+        facts.product = values[1];
         break;
       }
       case 'page':
@@ -144,36 +163,70 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
         matches = String(facts.quantity) === values[1];
         break;
       }
+      case 'selection':
       case 'rows': {
         const labels = values.filter(value => !/^\d+$/u.test(value));
         const rows = miniRows(before, mini.choices.length ? mini.choices : labels);
         const names = rows.map(row => row.name);
+        const selected = rows.filter(row => row.checked).map(row => row.name);
         facts.rows = rows.map(({ name, price, quantity, checked }) => ({ name, price, quantity, checked }));
-        if (!before.layer) throw new Error('未确认活动明细弹层');
-        const panel = nodes.find(item => /(?:^|[-_])sheet(?: |$)/u.test(item.attribs.class) && visible(item));
-        if (panel && !/地址|收货人|电话|二维码|凭证|\d{7,}/u.test(text.join(' '))) {
-          const shot = join(ctx.shotsDir, page.id + '.png');
-          await mini.capture(before.boxes.get(panel.attribs.id)!, shot, true);
-          page.shot = shot;
+        if (kind === 'selection') {
+          if (rows.some(row => row.checked === undefined)) throw new Error('勾选状态不完整');
+          matches = selected.includes(values[0]);
+          if (step.text.includes('仅')) matches = matches && selected.length === 1;
+          if (matches) saved.set('selection', { value: JSON.stringify(selected.sort()), evidence: page.id + '-step', line: step.line });
+        } else if (step.text.includes('区域仅显示')) {
+          const previous = mini.facts.get('selection');
+          if (!previous || !has(values[0])) throw new Error('缺少选择结果或目标区域');
+          const scope = ancestors(rows[0].node).find(node => /(?:goods|product|section)/iu.test(node.attribs.class) && read(node).includes(values[0]));
+          if (!scope || !rows.every(row => ancestors(row.node).includes(scope))) throw new Error('无法关联区域与商品行');
+          facts.region = values[0];
+          facts.previous = previous;
+          matches = names.length === 1 && names[0] === values[1];
+          matches = matches && JSON.stringify(names) === previous.value;
+        } else {
+          if (!before.layer) throw new Error('未确认活动明细弹层');
+          const panel = nodes.find(item => /(?:^|[-_])sheet(?: |$)/u.test(item.attribs.class) && visible(item));
+          if (panel && !/地址|收货人|电话|二维码|凭证|\d{7,}/u.test(text.join(' '))) {
+            const shot = join(ctx.shotsDir, page.id + '.png');
+            await mini.capture(before.boxes.get(panel.attribs.id)!, shot, true);
+            page.shot = shot;
+          }
+          const quantity = /^\d+$/u.test(values.at(-1)!) ? values.pop() : undefined;
+          matches = JSON.stringify(names.sort()) === JSON.stringify(values.sort());
+          if (quantity && rows.some(row => !row.quantity)) throw new Error('数量证据不足');
+          if (quantity) matches = matches && rows.every(row => row.quantity === quantity);
         }
-        const quantity = /^\d+$/u.test(values.at(-1)!) ? values.pop() : undefined;
-        matches = JSON.stringify(names.sort()) === JSON.stringify(values.sort());
-        if (quantity && rows.some(row => !row.quantity)) throw new Error('数量证据不足');
-        if (quantity) matches = matches && rows.every(row => row.quantity === quantity);
         break;
       }
-      case 'tap': {
+      case 'tap':
+      case 'check': {
         if (/付款|支付|提交|下单|删除|保存|取消订单|申请退款/u.test(rule.target!)) throw new Error('该动作没有受控写入授权');
         if (rule.target === '确认' && !before.layer) throw new Error('关闭操作必须在活动弹层中执行');
+        if (kind === 'check') {
+          const rows = miniRows(before, mini.choices.length ? mini.choices : values);
+          for (const name of mini.choices) {
+            const candidates = rows.filter(row => row.name === name);
+            if (candidates.length !== 1 || candidates[0].disabled !== false) throw new Error('待选项不可用或无法确认可选状态');
+          }
+          const row = rows.find(item => item.name === rule.target)!;
+          const control = row.control;
+          if (!control || !visible(control)) throw new Error('未定位可见勾选控件');
+          const id = page.id + '-check';
+          before.targets.set(id, control);
+          page.targets = [{ id, ref: id, name: row.name, role: 'checkbox', checked: row.checked, visible: true }];
+          facts.before = rows.map(({ name, checked }) => ({ name, checked }));
+        }
         const targets = miniCandidates(page, rule, before);
         const target = targets[0];
+        if (kind === 'check' && target.checked !== false) throw new Error('勾选前状态不明确或已选中');
         ctx.progress?.('等待 TypeSafe 选择控件');
         let selected;
         try {
           selected = await ctx.judge.selectMini?.(mini.redact(original), { ...page, targets }, remaining());
         } catch (error) { throw new JudgeUnavailableError(error instanceof Error ? error.message : '目标选择失败'); }
         if (selected !== target.id) throw new Error('未选出唯一控件');
-        const action: AtomicAction = { type: 'click', targetId: selected };
+        const action: AtomicAction = kind === 'check' ? { type: 'set-checked', targetId: selected, checked: true } : { type: 'click', targetId: selected };
         const box = before.boxes.get(before.targets.get(target.id)!.attribs.id)!;
         if (/^(?:button|image)$/u.test(before.targets.get(target.id)!.name)) {
           const path = join(ctx.shotsDir, page.id + '.png');
@@ -198,7 +251,12 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
         const after = mini.snapshot!;
         mini.pageId = after.page.pageId;
         const changed = before.page.pageId !== after.page.pageId || text.join('\n') !== after.text.join('\n');
-        if (!changed) throw new Error('未取得动作引起的页面变化');
+        if (!changed && kind !== 'check') throw new Error('未取得动作引起的页面变化');
+        if (kind === 'check') {
+          const rows = miniRows(after, mini.choices);
+          if (!rows.find(row => row.name === rule.target)?.checked) throw new Error('未核实目标选中');
+          facts.after = rows.map(({ name, checked }) => ({ name, checked }));
+        }
         facts.pageChanged = changed;
         facts.afterRoute = page.url;
         facts.afterLayer = !!after.layer;
