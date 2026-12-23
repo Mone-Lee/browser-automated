@@ -229,7 +229,7 @@ export function miniRule(semantic: StepIntent['semantic'], text: string): MiniRu
     if (/^购买弹层底部固定显示“.+”入口$/u.test(text)) return rule('fixed');
     if (/区域仅显示“.+”$|明细.*(?:子商品为|数量各为)/u.test(text)) return rule('rows');
     if (/“.+”(?:已勾选|处于勾选状态)$/u.test(text)) return rule('selection');
-    if (/^页面包含“.+”$/u.test(text)) return rule('text');
+    if (/^(?:页面包含|页面显示)“.+”(?:按钮)?$/u.test(text)) return rule('text');
   }
   if (/在购买弹层使用“.+”下的唯一规格$/u.test(text)) return rule('spec');
   if (/购买弹层的“数量”为“\d+”$/u.test(text)) return rule('quantity');

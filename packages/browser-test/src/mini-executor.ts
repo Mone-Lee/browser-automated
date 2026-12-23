@@ -97,7 +97,7 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
       case 'text': {
         const items = text.filter(item => item.includes(values[0]));
         if (!items.length && kind === 'text') {
-          if (before.layer) throw new Error('当前范围缺少目标文本');
+          if (before.layer || step.text.endsWith('按钮')) throw new Error('当前范围缺少目标文本');
           const shot = join(ctx.shotsDir, page.id + '.png');
           await mini.capture('title', shot);
           page.shot = shot;
@@ -107,6 +107,7 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
           break;
         }
         if (!items.length) throw new Error('入口页面特征不匹配');
+        if (step.text.endsWith('按钮') && !page.targets.some(item => item.name === values[0])) throw new Error('未确认目标按钮');
         facts.text = items.map(() => values[0]);
         if (kind === 'page') ctx.entryUrl = values[0];
         break;
