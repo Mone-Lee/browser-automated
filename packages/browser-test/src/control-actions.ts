@@ -505,3 +505,19 @@ export function verifyControlAction(decision: ActionDecision, before: Observatio
       : action.type === 'fill-date' && normalizeDateInputValue(target.value ?? '', target.date?.inputType) === normalizeDateInputValue(action.value, target.date?.inputType));
   return [{ conditionId: condition.id, status: passed ? 'PASS' : 'BLOCKED', by: 'rule', actual: target ?? '动作后无法唯一关联原控件', evidenceIds: [`${after.id}-targets`] }];
 }
+
+/** 小程序按可见标签与同一行缩小候选，目标歧义时不让模型猜测。 */
+export function miniCandidates(observation: Observation, rule: import('./step-rules.js').MiniRule, snapshot: import('./miniprogram.js').MiniSnapshot) {
+  const targets = observation.targets.filter(item => {
+    if (item.name !== rule.target) return false;
+    if (!rule.scope) return true;
+    const node = snapshot.targets.get(item.id)!;
+    for (let parent = node.parent; parent?.type === 'tag'; parent = parent.parent) {
+      if (!/(?:item|row|card)(?:$|[-_ ])/iu.test(parent.attribs.class)) continue;
+      if (snapshot.read(parent).includes(rule.scope)) return true;
+    }
+    return false;
+  });
+  if (targets.length !== 1 || targets[0].disabled) throw new Error('当前范围内目标缺失、重复或不可操作');
+  return targets;
+}

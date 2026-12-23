@@ -7,6 +7,14 @@
 import { normalizeDateInputValue } from '#browser-core/date-option';
 import type { Observation, ObservationTarget, RowClick, StepIntent, TableView } from './types.js';
 
+export interface MiniRule {
+  kind: 'login' | 'page' | 'text' | 'tap';
+  /** 引号值保持原文顺序，限定字段、范围和实际操作。 */
+  values: string[];
+  target?: string;
+  scope?: string;
+}
+
 type Interpretation = Pick<StepIntent, 'kind' | 'scope' | 'conditions'>;
 
 const QUOTED = '“[^”]+”';
@@ -19,6 +27,7 @@ export const ASSERTION_GUIDANCE = `当前 Web run 支持的 Then 句式（继承
 - 步骤条激活：Then “步骤名称”步骤处于当前激活状态。例如原文“当前处于‘直播间商品设置’步骤”规范为 Then “直播间商品设置”步骤处于当前激活状态。核验同名步骤的当前状态标记；页面出现名称不等于激活，不得改成仅包含标题的断言。
 - 表格前 N 行：Then 当前查询结果表格中前3行数据行前的复选框均为勾选状态。数字使用原文指定的正整数，按数据行顺序逐行核验，排除表头，不限制后续行。不得用于“仅勾选前 N 行”。
 - 表格全选：Then 当前查询结果表格中所有数据行前的复选框均为勾选状态。须完整采集唯一结果表格的数据行及复选框，不能仅凭表头状态推定全部已勾选。
+小程序场景使用 platform=miniprogram，按可见特征核验入口。支持页面包含、点击。不得增加写入。
 前端冒烟允许核验某种结果，不代表当前执行器已支持描述该结果的任意自然语言。其他句式不能标为可执行；只有在语义、对象范围和结果完全等价时才转换为支持的句式。无法等价表达时保留原文预期并添加具体 todo，说明“当前执行器尚不支持该断言句式，需要补充解释与取证支持”，不得删除预期、改成 When 点击或以更弱断言绕过；这是工具能力缺口，不要求用户重新证明已明确的需求。
 草稿生成后以及预览转正式文件前，逐条按最近的 Given/When/Then 展开 And 的继承语义，核对 Then/And 是否符合上述受支持句式；不支持的保留待确认，不能仅因为 Gherkin 语法合法、用户确认或无历史 TODO 就宣称可执行。已有正式文件不自动改写。句式支持只说明可以解释，实际状态仍须运行时依据页面证据核验。`;
 
@@ -201,4 +210,21 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
 /** 取步骤原文中“输入/填写为”的引号取值；没有明确取值时返回 undefined，由调用方受阻而不是猜测。 */
 export function fillValueOf(text: string): string | undefined {
   return /(?:输入|填写为?)“([^”]+)”$/u.exec(keyboardStep(text)?.input ?? text.trim())?.[1];
+}
+
+/** 小程序仅接受明确动作或可取证的页面条件，禁止由判定服务推导额外操作。 */
+export function miniRule(semantic: StepIntent['semantic'], text: string): MiniRule | undefined {
+  const values = Array.from(text.matchAll(/[“"]([^”"]+)[”"]/gu), match => match[1]);
+  const rule = (kind: MiniRule['kind'], target?: string, scope?: string) => ({ kind, values, target, scope });
+  if (semantic === 'Given') {
+    if (/^已登录(?:测试环境)?小程序$/u.test(text)) return rule('login');
+  }
+  if (semantic === 'When') {
+    if (/^点击“[^”]+”$/u.test(text)) return rule('tap', values.at(-1), values.length > 1 ? values[0] : undefined);
+  }
+  if (semantic !== 'When') {
+    if (/^位于“.+”的?[^“]*页$/u.test(text)) return rule('page');
+    if (/^页面包含“.+”$/u.test(text)) return rule('text');
+  }
+  return undefined;
 }
