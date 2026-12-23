@@ -17,6 +17,9 @@ export interface FeatureStep {
 export interface FeatureScenario {
   title: string;
   line: number;
+  /** 无标记的历史场景默认使用网页执行器。 */
+  platform?: 'web' | 'miniprogram';
+  platformLine?: number;
   priority?: string;
   steps: FeatureStep[];
 }
@@ -58,6 +61,13 @@ export function parseFeature(content: string, file = '<feature>'): ParsedFeature
     if (!text) return;
 
     if (text.startsWith('#')) {
+      if (/^#\s*执行平台/u.test(text)) {
+        const value = /^#\s*执行平台\s*[:：]\s*(web|miniprogram)$/u.exec(text)?.[1];
+        if (!scenario || !value) fail(line, '平台标记必须位于场景内且为 web 或 miniprogram');
+        if (scenario!.platformLine) fail(line, '场景执行平台重复或冲突');
+        scenario!.platform = value as FeatureScenario['platform'];
+        scenario!.platformLine = line;
+      }
       feature.source ??= /^#\s*source\s*[:：]\s*(.+)$/iu.exec(text)?.[1].trim();
       return;
     }
@@ -92,6 +102,8 @@ export function parseFeature(content: string, file = '<feature>'): ParsedFeature
   const empty = feature.scenarios.find(item => !item.steps.length);
   if (empty) fail(empty.line, `Scenario 缺少步骤：${empty.title}`);
   if (!feature.scenarios.length) fail(1, 'Feature 至少需要一个 Scenario');
+  const mixed = feature.scenarios.find(item => (item.platform ?? 'web') !== (feature.scenarios[0].platform ?? 'web'));
+  if (mixed) fail(mixed.platformLine ?? mixed.line, '同一文件不能混合执行平台');
   return feature;
 }
 

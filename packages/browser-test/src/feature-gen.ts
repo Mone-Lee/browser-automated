@@ -430,7 +430,7 @@ function groupScenarios(draft: FeatureDraft): { module: string; role?: string; s
   const groups = new Map<string, { module: string; role?: string; scenarios: DraftScenario[] }>();
   for (const scenario of draft.scenarios) {
     const module = scenario.modulePath.join(' / ');
-    const key = JSON.stringify([module, scenario.role ?? null]);
+    const key = JSON.stringify([module, scenario.role ?? null, scenario.platform ?? 'web']);
     const group = groups.get(key) ?? { module, role: scenario.role, scenarios: [] };
     group.scenarios.push(scenario);
     groups.set(key, group);
@@ -519,13 +519,15 @@ function featureFilename(draft: FeatureDraft, scenarios: DraftScenario[], role?:
   }, []);
   const businessName = scenarios.length === 1 && filenamePart(scenario.title) === sourceName
     ? sourceName : parts.join('__') || filenamePart(scenario.title);
-  const name = businessName + (role ? `__role-${filenamePart(role)}` : '');
+  const suffix = scenario.platform && scenario.platform !== 'web' ? '__' + scenario.platform : '';
+  const name = businessName + suffix + (role ? `__role-${filenamePart(role)}` : '');
   const characters = Array.from(name);
   return characters.length <= 64 ? name : `${characters.slice(0, 52).join('')}__${createHash('sha256').update(name).digest('hex').slice(0, 10)}`;
 }
 
 /** 从生成内容中提取场景块，合并时保留已有同名场景及其人工修改。 */
 function mergeFeatureContent(previous: string, generated: string): string {
+  if ((parseFeature(previous).scenarios[0].platform ?? 'web') !== (parseFeature(generated).scenarios[0].platform ?? 'web')) throw new Error('禁止跨平台合并');
   const existingTitles = new Set([...previous.matchAll(/^\s*Scenario\s*:\s*(.+)$/gmu)].map(match => match[1].trim()));
   const lines = generated.trimEnd().split('\n');
   const starts = lines.flatMap((line, index) => /^\s*Scenario\s*:/u.test(line) ? [index] : []);
@@ -653,11 +655,10 @@ export async function reviewPreview(content: string, output: string, strategy: E
         const match = /^本次访问地址为 "(.+)"$/u.exec(step.text);
         return match ? [match[1]] : [];
       });
-      const scenarioText = generated.split('\n').slice(scenario.line, parsed.scenarios[parsed.scenarios.indexOf(scenario) + 1]?.line ? parsed.scenarios[parsed.scenarios.indexOf(scenario) + 1].line - 1 : undefined).join('\n');
-      const nonWeb = /^\s*# 执行平台: (miniprogram|unsupported)$/mu.test(scenarioText);
+      const nonWeb = scenario.platform === 'miniprogram';
       if (!nonWeb && (!addresses.length || addresses.some(url => !validAddress(url)))) throw new Error(`场景缺少有效访问地址：${scenario.title}`);
     }
-    const draft = { source, scenarios: parsed.scenarios.map(scenario => ({ title: scenario.title, modulePath: module, steps: [] })) };
+    const draft = { source, scenarios: parsed.scenarios.map(scenario => ({ title: scenario.title, platform: scenario.platform, modulePath: module, steps: [] })) };
     const path = join(resolve(output), featureFilename(draft, draft.scenarios, role) + '.feature');
     if (files.some(file => file.path === path)) throw new Error(`预览生成目标重名：${path}`);
     let previous: string | null = null;
