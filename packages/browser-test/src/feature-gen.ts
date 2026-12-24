@@ -425,7 +425,7 @@ export async function draftFromAgentSteps(input: string | FeatureImport, agent: 
   return draft;
 }
 
-/** 按“模块 + 执行身份”分组：同一份草案是唯一事实来源，预览与落盘都由它派生出各身份的 feature。 */
+/** 按模块、执行身份和平台分组，预览与落盘共用分组结果。 */
 function groupScenarios(draft: FeatureDraft): { module: string; role?: string; scenarios: DraftScenario[] }[] {
   const groups = new Map<string, { module: string; role?: string; scenarios: DraftScenario[] }>();
   for (const scenario of draft.scenarios) {
@@ -438,12 +438,11 @@ function groupScenarios(draft: FeatureDraft): { module: string; role?: string; s
   return [...groups.values()];
 }
 
-/** 将同一模块、同一身份的场景渲染为 Feature 文本；传入 ids 时在待确认项旁标注编号，供预览与逐项确认对应。 */
+/** 将同一模块、身份和平台的场景渲染为 Feature 文本；传入 ids 时在待确认项旁标注编号，供预览与逐项确认对应。 */
 function featureText(source: string, module: string, scenarios: DraftScenario[], ids?: Map<DraftStep, string>, role?: string): string {
-  const lines = [`# source: ${[source, module].filter(Boolean).join(' / ')}`, ...(role ? [`# 执行身份: ${role}`] : []), `Feature: ${module || scenarios[0].title}${role ? `（身份：${role}）` : ''}`];
+  const lines = [`# source: ${[source, module].filter(Boolean).join(' / ')}`, `# 执行平台: ${scenarios[0].platform ?? 'web'}`, ...(role ? [`# 执行身份: ${role}`] : []), `Feature: ${module || scenarios[0].title}${role ? `（身份：${role}）` : ''}`];
   for (const scenario of scenarios) {
     lines.push('', ...(scenario.priority ? [`  @${scenario.priority}`] : []), `  Scenario: ${scenario.title}`);
-    if (scenario.platform && scenario.platform !== 'web') lines.push(`    # 执行平台: ${scenario.platform}`);
     if (scenario.visit) {
       lines.push(`    # 访问页面: ${JSON.stringify({ page: scenario.visit.page, url: scenario.visit.url })}`);
       if (scenario.visit.url) lines.push(`    Given 本次访问地址为 ${JSON.stringify(scenario.visit.url)}`);
@@ -527,7 +526,8 @@ function featureFilename(draft: FeatureDraft, scenarios: DraftScenario[], role?:
 
 /** 从生成内容中提取场景块，合并时保留已有同名场景及其人工修改。 */
 function mergeFeatureContent(previous: string, generated: string): string {
-  if ((parseFeature(previous).scenarios[0].platform ?? 'web') !== (parseFeature(generated).scenarios[0].platform ?? 'web')) throw new Error('禁止跨平台合并');
+  const existing = parseFeature(previous);
+  if (existing.platform !== parseFeature(generated).platform) throw new Error('禁止跨平台合并');
   const existingTitles = new Set([...previous.matchAll(/^\s*Scenario\s*:\s*(.+)$/gmu)].map(match => match[1].trim()));
   const lines = generated.trimEnd().split('\n');
   const starts = lines.flatMap((line, index) => /^\s*Scenario\s*:/u.test(line) ? [index] : []);
@@ -539,7 +539,10 @@ function mergeFeatureContent(previous: string, generated: string): string {
     const title = /^\s*Scenario\s*:\s*(.+)$/u.exec(lines[starts[index]])?.[1].trim();
     if (title && !existingTitles.has(title)) additions.push(lines.slice(start, end).join('\n').trim());
   }
-  return additions.length ? `${previous.trimEnd()}\n\n${additions.join('\n\n')}\n` : previous;
+  if (!additions.length) return previous;
+  // 旧版小程序文件追加的场景不再单独声明平台，需补齐文件头。
+  const base = existing.platformLine ? previous : previous.replace(/^(\uFEFF?)(?=[^\S\r\n]*Feature\s*:)/mu, `$1# 执行平台: ${existing.platform}\n`);
+  return `${base.trimEnd()}\n\n${additions.join('\n\n')}\n`;
 }
 
 /** 同一模块路径的场景合并为一个 Feature，并按策略预览已有目标的最终内容。 */
@@ -601,18 +604,30 @@ export async function saveDirectFeatureDraft(draft: FeatureDraft, output: string
 export function readPreviewDraft(content: string): FeatureDraft {
   const scenarios: DraftScenario[] = [];
   let source = 'preview';
+  let headerPlatform: DraftScenario['platform'];
+  let scenario: DraftScenario | undefined;
   let modulePath: string[] = [];
   for (const line of content.split(/\r?\n/u)) {
     const origin = /^# source: (.+)$/u.exec(line);
-    if (origin) source = origin[1].split(' / ')[0];
+    if (origin) {
+      source = origin[1].split(' / ')[0];
+      headerPlatform = undefined;
+      scenario = undefined;
+    }
     const feature = /^Feature: (.+)$/u.exec(line);
     if (feature) modulePath = feature[1].split(' / ');
     const title = /^\s*Scenario: (.+)$/u.exec(line);
-    if (title) scenarios.push({ title: title[1], modulePath, steps: [] });
-    const scenario = scenarios.at(-1);
+    if (title) {
+      scenario = { title: title[1], modulePath, platform: headerPlatform, steps: [] };
+      scenarios.push(scenario);
+    }
+    const platform = /^\s*#\s*执行平台\s*[:：]\s*(web|miniprogram|unsupported)\s*$/u.exec(line);
+    if (platform) {
+      const value = platform[1] as DraftScenario['platform'];
+      if (scenario) scenario.platform = value;
+      else headerPlatform = value;
+    }
     if (!scenario) continue;
-    const platform = /^\s*# 执行平台: (miniprogram|unsupported)$/u.exec(line);
-    if (platform) scenario.platform = platform[1] as DraftScenario['platform'];
     const address = /^\s*# 访问页面: (.+)$/u.exec(line);
     if (address) scenario.visit = { application: '', ...JSON.parse(address[1]) };
     const step = /^\s*(Given|When|Then|And)\s+(.+)$/u.exec(line);
@@ -655,10 +670,10 @@ export async function reviewPreview(content: string, output: string, strategy: E
         const match = /^本次访问地址为 "(.+)"$/u.exec(step.text);
         return match ? [match[1]] : [];
       });
-      const nonWeb = scenario.platform === 'miniprogram';
+      const nonWeb = parsed.platform === 'miniprogram';
       if (!nonWeb && (!addresses.length || addresses.some(url => !validAddress(url)))) throw new Error(`场景缺少有效访问地址：${scenario.title}`);
     }
-    const draft = { source, scenarios: parsed.scenarios.map(scenario => ({ title: scenario.title, platform: scenario.platform, modulePath: module, steps: [] })) };
+    const draft = { source, scenarios: parsed.scenarios.map(scenario => ({ title: scenario.title, platform: parsed.platform, modulePath: module, steps: [] })) };
     const path = join(resolve(output), featureFilename(draft, draft.scenarios, role) + '.feature');
     if (files.some(file => file.path === path)) throw new Error(`预览生成目标重名：${path}`);
     let previous: string | null = null;

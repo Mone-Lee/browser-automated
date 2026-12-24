@@ -286,7 +286,7 @@ async function runFeatureCommand(args: string[]): Promise<void> {
   if (statePath && !(await stat(statePath)).isFile()) throw new Error('--state 必须指定已存在的登录态文件');
   if (files.length !== 1) throw new Error('用法：browser-test run <feature 文件> [--project <小程序项目绝对路径>] [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]');
   const feature = await parseFeatureFile(files[0]);
-  const mini = feature.scenarios[0].platform === 'miniprogram';
+  const mini = feature.platform === 'miniprogram';
   const webOptions = [headless, statePath, profile, noState, keepPreviousBrowser];
   if (mini && webOptions.some(Boolean)) throw new Error('小程序不支持 Web 浏览器或登录态参数');
   if (!mini && project) throw new Error('Web 用例不支持 --project');

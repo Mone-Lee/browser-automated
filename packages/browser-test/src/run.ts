@@ -83,7 +83,7 @@ async function trackProgress<T>(label: string, log: (line: string) => void, task
 /** 运行一个已解析的 feature，写出 result.json、report.md、trace.log 与 shots/，返回结果与运行目录。 */
 export async function runFeature(feature: ParsedFeature, options: RunOptions): Promise<{ result: FeatureResult; directory: string }> {
   const mini = options.port.mini;
-  if (feature.scenarios.some(item => (item.platform === 'miniprogram') !== Boolean(mini))) throw new Error('场景平台与执行器不匹配');
+  if ((feature.platform === 'miniprogram') !== Boolean(mini)) throw new Error('文件平台与执行器不匹配');
   const directory = await createRunDirectory(options.runsDirectory);
   const tracePath = join(directory, 'trace.log');
   const authState: string[] = [];
