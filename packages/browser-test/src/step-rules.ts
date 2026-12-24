@@ -8,7 +8,7 @@ import { normalizeDateInputValue } from '#browser-core/date-option';
 import type { Observation, ObservationTarget, RowClick, StepIntent, TableView } from './types.js';
 
 export interface MiniRule {
-  kind: 'login' | 'page' | 'text' | 'tap' | 'fixed' | 'spec' | 'quantity' | 'rows' | 'order' | 'selection' | 'check';
+  kind: 'route' | 'fill' | 'login' | 'page' | 'text' | 'tap' | 'fixed' | 'spec' | 'quantity' | 'rows' | 'order' | 'selection' | 'check';
   /** 引号值保持原文顺序，限定字段、范围和实际操作。 */
   values: string[];
   target?: string;
@@ -27,7 +27,11 @@ export const ASSERTION_GUIDANCE = `当前 Web run 支持的 Then 句式（继承
 - 步骤条激活：Then “步骤名称”步骤处于当前激活状态。例如原文“当前处于‘直播间商品设置’步骤”规范为 Then “直播间商品设置”步骤处于当前激活状态。核验同名步骤的当前状态标记；页面出现名称不等于激活，不得改成仅包含标题的断言。
 - 表格前 N 行：Then 当前查询结果表格中前3行数据行前的复选框均为勾选状态。数字使用原文指定的正整数，按数据行顺序逐行核验，排除表头，不限制后续行。不得用于“仅勾选前 N 行”。
 - 表格全选：Then 当前查询结果表格中所有数据行前的复选框均为勾选状态。须完整采集唯一结果表格的数据行及复选框，不能仅凭表头状态推定全部已勾选。
-小程序场景使用 platform=miniprogram，按可见特征核验入口。支持页面包含、点击、明细行名称与件数、弹层底部固定入口、勾选状态及指定区域内唯一项。不得增加写入。
+当前小程序执行器的取证范围（platform=miniprogram）：
+- 逐步核对前提、操作和断言，And 继承最近的步骤语义。入口可写 Given 本次小程序页面为 "已确认路由" 或可核验的业务页面特征。原文未授权时不得增加写入。
+- Then 页面包含“原文”只证明当前页面或活动弹层存在该文本。整行或同一可见容器内同行紧邻的文本节点可核验，不能跨容器、跨行或跨弹层拼接。
+- Then 页面显示“原文”按钮需可定位控件。Then “原文选项”已勾选需可回读状态。Then “原文区域”区域仅显示“原文项”需完整列表与本次选择记录。
+- 截图只能提供可见效果，不能证明模拟器能读取文本或控件。仅截图出现、缺少验收依据的内容不新增断言。原文明确要求但仅有图片文字、画布、被遮挡内容或缺少对象关联等取证路径时，保留原文并标记具体工具能力 TODO，说明缺少何种证据。不得以页面包含替代局部断言或要求用户重新确认明确需求。
 前端冒烟允许核验某种结果，不代表当前执行器已支持描述该结果的任意自然语言。其他句式不能标为可执行；只有在语义、对象范围和结果完全等价时才转换为支持的句式。无法等价表达时保留原文预期并添加具体 todo，说明“当前执行器尚不支持该断言句式，需要补充解释与取证支持”，不得删除预期、改成 When 点击或以更弱断言绕过；这是工具能力缺口，不要求用户重新证明已明确的需求。
 草稿生成后以及预览转正式文件前，逐条按最近的 Given/When/Then 展开 And 的继承语义，核对 Then/And 是否符合上述受支持句式；不支持的保留待确认，不能仅因为 Gherkin 语法合法、用户确认或无历史 TODO 就宣称可执行。已有正式文件不自动改写。句式支持只说明可以解释，实际状态仍须运行时依据页面证据核验。`;
 
@@ -216,11 +220,14 @@ export function fillValueOf(text: string): string | undefined {
 export function miniRule(semantic: StepIntent['semantic'], text: string): MiniRule | undefined {
   const values = Array.from(text.matchAll(/[“"]([^”"]+)[”"]/gu), match => match[1]);
   const rule = (kind: MiniRule['kind'], target?: string, scope?: string) => ({ kind, values, target, scope });
+  if (semantic === 'Then' && /^当前小程序路由为“[^”]+”$/u.test(text)) return rule('route');
   if (semantic === 'Given') {
+    if (/^本次小程序页面为 [“"][^”"]+[”"]$/u.test(text)) return rule('route');
     if (/^已登录(?:测试环境)?小程序$/u.test(text)) return rule('login');
     if (/^位于订单编号为“.+”且包含“.+”的订单详情页$/u.test(text)) return rule('order');
   }
   if (semantic === 'When') {
+    if (/^在“[^”]+”输入“[^”]+”$/u.test(text)) return rule('fill', values[0]);
     if (/^勾选“[^”]+”$/u.test(text)) return rule('check', values[0]);
     if (/^(?:在“[^”]+”处)?点击“[^”]+”$/u.test(text)) return rule('tap', values.at(-1), values.length > 1 ? values[0] : undefined);
   }

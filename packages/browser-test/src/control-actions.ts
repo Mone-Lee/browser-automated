@@ -509,6 +509,7 @@ export function verifyControlAction(decision: ActionDecision, before: Observatio
 /** 小程序按可见标签与同一行缩小候选，目标歧义时不让模型猜测。 */
 export function miniCandidates(observation: Observation, rule: import('./step-rules.js').MiniRule, snapshot: import('./miniprogram.js').MiniSnapshot) {
   const targets = observation.targets.filter(item => {
+    if (rule.kind === 'fill') return item.role === 'textbox' && item.name.includes(rule.target!);
     if (item.name !== rule.target) return false;
     if (!rule.scope) return true;
     const node = snapshot.targets.get(item.id)!;

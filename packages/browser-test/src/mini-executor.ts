@@ -1,5 +1,7 @@
 /** 小程序步骤循环。仅用当前页证据解释前提，每个操作最多发出一次，再独立观测响应。 */
 import { DomUtils } from 'htmlparser2';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ExecutionContext, SemanticStep } from './executor.js';
@@ -20,10 +22,27 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
   const finish = (status: Verdict, reason?: string) => ({
     execution: 'executed' as const, status, source, reason, actions, checks, durationMs: Date.now() - start,
   });
-  const observe = () => {
+  /**
+   * 步骤观测与截图
+   * 按观测编号保存操作前后的可视区域。敏感页面只保留结构化证据。
+   */
+  const observe = async () => {
     ctx.progress?.('读取模拟器页面');
-    const page = ctx.port.observe('o' + ++ctx.counters.observation);
+    const page = await ctx.port.observe('o' + ++ctx.counters.observation);
     ctx.observations.set(page.id, page);
+    if (!mini.snapshot?.allowScreenshot) {
+      ctx.trace(`observe ${page.id} 跳过敏感页面截图`);
+      return page;
+    }
+    const path = join(ctx.shotsDir, page.id + '.png');
+    try {
+      await mini.capture(path);
+      page.shot = path;
+      ctx.trace(`observe ${page.id} shot=${path}`);
+    } catch (error) {
+      if (error instanceof Error && error.message === '观测期间页面切换') throw error;
+      ctx.trace(`observe ${page.id} 可视区域截图失败`);
+    }
     return page;
   };
   const remaining = () => {
@@ -31,19 +50,21 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
     if (budget <= 0) throw new Error('步骤超时');
     return budget;
   };
+  let visualDir: string | undefined;
   try {
     const rule = miniRule(step.semantic, step.text);
-    if (!rule || !ctx.judge) return finish('BLOCKED', '缺少小程序规则或判定服务');
+    if (!rule) return finish('BLOCKED', '小程序执行器不支持该步骤句式');
+    if (!ctx.judge) return finish('BLOCKED', '小程序判定服务不可用');
     const { kind, values } = rule;
     const saved = new Map(mini.facts);
-    let page = observe();
+    let page = await observe();
     if (kind === 'order') {
       const snapshot = mini.snapshot!;
       const row = snapshot.nodes.find(node => /info-row/u.test(node.attribs.class));
       if (row && !snapshot.visible(row)) {
         mini.reveal(row);
         await delay(400);
-        page = observe();
+        page = await observe();
       }
     }
     const before = mini.snapshot!;
@@ -52,13 +73,20 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
     if (mini.pageId !== undefined && mini.pageId !== before.page.pageId) throw new Error('步骤之间页面已切换');
     mini.pageId = before.page.pageId;
     const facts: Record<string, unknown> = { route: page.url, layer: !!before.layer };
-    let visual = false;
+    // 仅在本地证据能完整覆盖步骤时跳过模型判定。
+    let local = false;
+    let visual: Parameters<typeof mini.capture>[1];
     let matches = true;
     let condition = step.text;
     if (/登录已失效|请先登录|请重新登录/u.test(text.join('\n'))) throw new Error('业务登录失效');
     if (text.some(line => /^(加载中|正在加载|请稍候)/u.test(line))) throw new Error('页面尚在加载');
     if (step.text.includes('购买弹层') && !before.layer) throw new Error('当前未观测到活动弹层');
     switch (kind) {
+      case 'route':
+        if (step.semantic === 'Given') ctx.entryUrl = values[0];
+        matches = page.url === values[0];
+        local = true;
+        break;
       case 'login': {
         const business = text.filter(line => /^(订单编号|售后详情|我的订单|确认订单|收货地址|退出登录|我的账户)$/u.test(line));
         const address = nodes.find(node => /address-text/u.test(node.attribs.class) && visible(node));
@@ -95,25 +123,62 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
       }
       case 'page':
       case 'text': {
-        const items = text.filter(item => item.includes(values[0]));
+        const plain = /^页面(?:包含|显示)“[^”]+”$/u.test(step.text);
+        const amount = plain && /^[¥￥]\d+(?:\.\d+)?$/u.test(values[0]);
+        const amounts = amount ? text.flatMap(item => item.match(/[¥￥]\d+(?:\.\d+)?/gu) ?? []) : [];
+        const items = amount
+          ? amounts.filter(item => item.slice(1) === values[0].slice(1))
+          : text.filter(item => item.includes(values[0]));
+        if (plain && !items.length) {
+          const parts = before.inlineText(values[0]);
+          if (parts) {
+            facts.text = [parts.join('')];
+            facts.fragments = parts;
+            local = true;
+            break;
+          }
+          if (amount) throw new Error('当前范围未取得完整金额或同一可见容器内的同行金额片段');
+        }
         if (!items.length && kind === 'text') {
           if (before.layer || step.text.endsWith('按钮')) throw new Error('当前范围缺少目标文本');
-          const shot = join(ctx.shotsDir, page.id + '.png');
-          await mini.capture('title', shot);
-          page.shot = shot;
-          visual = true;
+          visual = 'title';
           facts.area = '原生导航栏标题';
           condition = '导航栏标题包含“' + values[0] + '”';
           break;
         }
         if (!items.length) throw new Error('入口页面特征不匹配');
         if (step.text.endsWith('按钮') && !page.targets.some(item => item.name === values[0])) throw new Error('未确认目标按钮');
-        facts.text = items.map(() => values[0]);
+        facts.text = amount ? items : items.map(() => values[0]);
+        local = amount || (plain && has(values[0]));
         if (kind === 'page') ctx.entryUrl = values[0];
         break;
       }
       case 'fixed': {
         const candidates = page.targets.filter(target => target.name === values[0]);
+        if (!candidates.length && !has(values[0])) {
+          const footer = nodes.filter(visible).find(node => /(?:^| )(?:bottom-|footer)/iu.test(node.attribs.class) && node.name !== 'button');
+          if (!footer || !before.layer) throw new Error('未覆盖完整弹层底部');
+          const panel = nodes.find(node => ancestors(node).includes(before.layer!) && node.children.includes(footer));
+          if (!panel || !visible(panel)) throw new Error('未定位弹层主体');
+          const area = before.boxes.get(panel.attribs.id)!;
+          const heights = nodes.filter(node => node.name === 'scroll-view').map(node => {
+            const box = before.boxes.get(node.attribs.id);
+            const height = mini.scrollHeight(node);
+            if (!box || !Number.isFinite(height)) throw new Error('无法证明内容完整');
+            return { content: height, viewport: box.bottom - box.top };
+          });
+          if (heights.some(item => item.content > item.viewport + 1)) throw new Error('弹层仍有未覆盖的滚动内容');
+          if (/地址|收货人|电话|二维码|凭证|\d{7,}/u.test(text.join(' '))) throw new Error('弹层含敏感信息，无法安全截图');
+          if (nodes.some(node => /canvas|video|web-view/u.test(node.name))) throw new Error('弹层含不可读取的内容');
+          visual = area;
+          facts.heights = heights;
+          facts.panel = { top: area.top, bottom: area.bottom };
+          facts.entryTextFound = false;
+          facts.footer = read(footer);
+          condition = '完整弹层底部可见“' + values[0] + '”入口，缺少入口则条件不成立';
+          matches = false;
+          break;
+        }
         if (candidates.length !== 1) throw new Error('未定位唯一底部入口');
         const node = before.targets.get(candidates[0].id)!;
         const chain = [node, ...ancestors(node)];
@@ -130,9 +195,6 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
         facts.scrollBottom = bottom;
         facts.entryTop = box.top;
         facts.panelBottom = panel.bottom;
-        const shot = join(ctx.shotsDir, page.id + '.png');
-        await mini.capture(box, shot, true);
-        page.shot = shot;
         facts.bottomGap = panel.bottom - box.bottom;
         facts.entry = values[0];
         matches = box.bottom <= panel.bottom && box.top >= panel.bottom - (panel.bottom - panel.top) / 3;
@@ -187,12 +249,6 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
           matches = matches && JSON.stringify(names) === previous.value;
         } else {
           if (!before.layer) throw new Error('未确认活动明细弹层');
-          const panel = nodes.find(item => /(?:^|[-_])sheet(?: |$)/u.test(item.attribs.class) && visible(item));
-          if (panel && !/地址|收货人|电话|二维码|凭证|\d{7,}/u.test(text.join(' '))) {
-            const shot = join(ctx.shotsDir, page.id + '.png');
-            await mini.capture(before.boxes.get(panel.attribs.id)!, shot, true);
-            page.shot = shot;
-          }
           const quantity = /^\d+$/u.test(values.at(-1)!) ? values.pop() : undefined;
           matches = JSON.stringify(names.sort()) === JSON.stringify(values.sort());
           if (quantity && rows.some(row => !row.quantity)) throw new Error('数量证据不足');
@@ -201,7 +257,8 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
         break;
       }
       case 'tap':
-      case 'check': {
+      case 'check':
+      case 'fill': {
         if (/付款|支付|提交|下单|删除|保存|取消订单|申请退款/u.test(rule.target!)) throw new Error('该动作没有受控写入授权');
         if (rule.target === '确认' && !before.layer) throw new Error('关闭操作必须在活动弹层中执行');
         if (kind === 'check') {
@@ -210,7 +267,10 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
             const candidates = rows.filter(row => row.name === name);
             if (candidates.length !== 1 || candidates[0].disabled !== false) throw new Error('待选项不可用或无法确认可选状态');
           }
-          const row = rows.find(item => item.name === rule.target)!;
+          const matching = rows.filter(item => item.name === rule.target);
+          if (matching.length !== 1) throw new Error('未定位唯一待选项');
+          const row = matching[0];
+          if (row.disabled !== false) throw new Error('无法确认待选项可用');
           const control = row.control;
           if (!control || !visible(control)) throw new Error('未定位可见勾选控件');
           const id = page.id + '-check';
@@ -221,71 +281,96 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
         const targets = miniCandidates(page, rule, before);
         const target = targets[0];
         if (kind === 'check' && target.checked !== false) throw new Error('勾选前状态不明确或已选中');
-        ctx.progress?.('等待 TypeSafe 选择控件');
-        let selected;
-        try {
-          selected = await ctx.judge.selectMini?.(mini.redact(original), { ...page, targets }, remaining());
-        } catch (error) { throw new JudgeUnavailableError(error instanceof Error ? error.message : '目标选择失败'); }
-        if (selected !== target.id) throw new Error('未选出唯一控件');
-        const action: AtomicAction = kind === 'check' ? { type: 'set-checked', targetId: selected, checked: true } : { type: 'click', targetId: selected };
-        const box = before.boxes.get(before.targets.get(target.id)!.attribs.id)!;
-        if (/^(?:button|image)$/u.test(before.targets.get(target.id)!.name)) {
-          const path = join(ctx.shotsDir, page.id + '.png');
-          await mini.capture(box, path);
-          page.shot = path;
+        // 带位置或业务范围的点击、部分匹配的输入框仍需模型确认。
+        if (kind === 'tap') local = /^点击“[^”]+”$/u.test(step.text);
+        if (kind === 'fill') local = target.name === rule.target;
+        if (kind === 'check') local = true;
+        if (!local) {
+          ctx.progress?.('等待 TypeSafe 选择控件');
+          let selected;
+          try {
+            selected = await ctx.judge.selectMini?.(mini.redact(original), { ...page, shot: undefined, targets }, remaining());
+          } catch (error) { throw new JudgeUnavailableError(error instanceof Error ? error.message : '目标选择失败'); }
+          if (selected !== target.id) throw new Error('未选出唯一控件');
         }
+        const action: AtomicAction = kind === 'fill' ? { type: 'fill', targetId: target.id, value: values[1] }
+          : kind === 'check' ? { type: 'set-checked', targetId: target.id, checked: true } : { type: 'click', targetId: target.id };
         const record: ActionRecord = { decision: { kind: 'act', observationId: page.id, reason: original, action },
           target: { id: target.id, name: target.name, ref: target.ref }, afterObservationId: '', outcome: '结果未知，禁止重发' };
         actions.push(record);
         remaining();
+        ctx.progress?.('复核控件并执行操作');
         await ctx.port.act(action, page);
         await delay(500);
         // 点击触发跳转时，旧页可能先关闭弹层。只丢弃过渡帧，绝不重发动作。
         try {
-          page = observe();
+          page = await observe();
         } catch (error) {
           if (!(error instanceof Error) || error.message !== '观测期间页面切换') throw error;
           remaining();
-          page = observe();
+          page = await observe();
         }
         record.afterObservationId = page.id;
         const after = mini.snapshot!;
         mini.pageId = after.page.pageId;
-        const changed = before.page.pageId !== after.page.pageId || text.join('\n') !== after.text.join('\n');
-        if (!changed && kind !== 'check') throw new Error('未取得动作引起的页面变化');
-        if (kind === 'check') {
-          const rows = miniRows(after, mini.choices);
-          if (!rows.find(row => row.name === rule.target)?.checked) throw new Error('未核实目标选中');
-          facts.after = rows.map(({ name, checked }) => ({ name, checked }));
+        if (kind === 'fill') {
+          const input = miniCandidates(page, rule, after)[0];
+          if (local && input.name !== target.name) throw new Error('输入框名称已变化');
+          if (input.value !== values[1]) throw new Error('输入回读不匹配');
+          facts.value = input.value;
+        } else {
+          const changed = before.page.pageId !== after.page.pageId || text.join('\n') !== after.text.join('\n');
+          if (!changed && kind !== 'check') throw new Error('未取得动作引起的页面变化');
+          if (kind === 'check') {
+            const rows = miniRows(after, mini.choices);
+            const matching = rows.filter(row => row.name === rule.target);
+            if (matching.length !== 1 || !matching[0].checked) throw new Error('未核实目标选中');
+            facts.after = rows.map(({ name, checked }) => ({ name, checked }));
+          }
+          facts.pageChanged = changed;
+          facts.afterRoute = page.url;
+          facts.afterLayer = !!after.layer;
         }
-        facts.pageChanged = changed;
-        facts.afterRoute = page.url;
-        facts.afterLayer = !!after.layer;
         facts.target = target.name;
         facts.scope = rule.scope;
         record.outcome = '已执行一次并重新观测';
-        condition = '已操作指定目标且页面有响应';
+        condition = kind === 'fill' ? '输入值与原文一致' : '已操作指定目标且页面有响应';
         break;
       }
       default: throw new Error('缺少可核验的控件状态');
     }
     const actual = JSON.parse(mini.redact(JSON.stringify(facts)));
     page.evidence.push({ id: page.id + '-step', kind: 'page', source: visual ? 'screenshot' : 'miniprogram-step', actual });
-    ctx.progress?.('等待 TypeSafe 判定');
-    const check = await judgeMini(ctx.judge, mini.redact(original), page, mini.redact(condition), matches, remaining());
+    let check: CheckResult | undefined;
+    if (local && !visual) {
+      remaining();
+      check = { conditionId: 'c1', status: matches ? 'PASS' : 'FAIL', by: 'rule', actual, evidenceIds: [page.id + '-step'] };
+    } else {
+      ctx.progress?.('等待 TypeSafe 判定');
+      // 本地排查用的整屏截图不随判定请求发送。
+      let shot: string | undefined;
+      if (visual) {
+        visualDir = await mkdtemp(join(tmpdir(), 'mini-judge-'));
+        shot = join(visualDir, 'region.png');
+        await mini.capture(shot, visual);
+      }
+      check = await judgeMini(ctx.judge, mini.redact(original), { ...page, shot }, mini.redact(condition), matches, remaining());
+    }
     if (!check) return finish('BLOCKED', '判定证据不足');
     /**
-     * 同时满足以下条件时，标题截图不足以否定整页文本：
+     * 同时满足以下条件时，标题判定不足以否定整页文本：
      * 1. 本次使用截图
      * 2. 预期范围是页面文本
      * 3. 局部画面未匹配
      */
-    if (visual && kind === 'text' && check.status === 'FAIL') return finish('BLOCKED', '标题未匹配，局部截图不足以证明全页缺失');
+    if (visual && kind === 'text' && check.status === 'FAIL') return finish('BLOCKED', '标题未匹配，仅核对导航栏不足以证明全页缺失');
     checks.push(check);
     if (check.status === 'PASS') mini.facts = saved;
     return finish(check.status === 'FAIL' && step.semantic === 'Given' ? 'BLOCKED' : check.status);
   } catch (error) {
     if (error instanceof JudgeUnavailableError) throw error;
     return finish('BLOCKED', error instanceof Error ? error.message : '模拟器操作受阻');
+  } finally {
+    if (visualDir) await rm(visualDir, { recursive: true, force: true });
   }
 }
