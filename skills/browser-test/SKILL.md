@@ -36,7 +36,7 @@ node "<Skill目录>/scripts/browser-test.mjs" --help
 | 展示修改后的草案差异 | `feature gen --review "<草案名>"`（差异仅输出到终端） |
 | 用户确认后创建 feature | `feature gen --review "<草案名>" --yes` |
 | 合并或覆盖已有 feature | 审阅及确认命令分别追加 `--merge` 或 `--overwrite`；两者互斥 |
-| 执行 Gherkin（Web） | `run "<feature 文件>"`，可追加 `--headless`、`--profile <名称或路径>`、`--state <已有登录态文件>`、`--no-state` 或 `--keep-previous-browser`、`--continue-on-failure`；用户用自然语言要求“失败/受阻也不要停、不阻塞、继续执行后面步骤、步骤互相独立”时追加 `--continue-on-failure`（默认任一步骤 FAIL 或 BLOCKED 即停止同场景后续步骤）；先解析并拒绝待确认项，再在真实环境执行，步骤由 CLI 规则解释，页面元素选择与判定只使用 TypeSafe jev，必须设置 `TYPESAFE_API_KEY`（可选 `TYPESAFE_DEFAULT_MODEL`），缺失时不打开浏览器直接报错；TypeSafe 任一次调用失败（含 HTTP 451）即中止整次运行，不改由当前 Agent 判定，`run` 不会产生 `agent-request`；退出码 0=PASS、1=FAIL、2=BLOCKED 或工具错误 |
+| 执行 Gherkin（Web） | `run "<feature 文件>"`，可追加 `--headless`、`--profile <名称或路径>`、`--state <已有登录态文件>`、`--no-state` 或 `--keep-previous-browser`、`--continue-on-failure`；用户用自然语言要求“失败/受阻也不要停、不阻塞、继续执行后面步骤、步骤互相独立”时追加 `--continue-on-failure`（默认任一步骤 FAIL 或 BLOCKED 即停止同场景后续步骤）；先解析并拒绝待确认项，再在真实环境执行，步骤由 CLI 规则解释，需要模型参与的元素选择与判定只使用 TypeSafe jev，必须设置 `TYPESAFE_API_KEY`（可选 `TYPESAFE_DEFAULT_MODEL`），缺失时不打开浏览器直接报错；TypeSafe 任一次调用失败（含 HTTP 451）即中止整次运行，不改由当前 Agent 判定，`run` 不会产生 `agent-request`；退出码 0=PASS、1=FAIL、2=BLOCKED 或工具错误 |
 | 查询用法或版本 | `--help` 或 `--version` |
 
 先根据用户提供的材料选择入口：XMind 使用 `--xmind`；browser-opt 保存的流程 JSON 使用 `--workflow`；需求文档、截图、粘贴文本及数据资料使用 `--cases`；已有 Gherkin 按请求审阅或执行。不因缺少 XMind 而阻塞其他输入，只有用户要求导入 XMind 却未提供文件时才询问其路径。材料不足时先整理已有内容，只询问影响场景或判定的具体缺口。导入不要求业务仓库、配置、URL 或登录；生成 Web 用例时按下文确认访问地址。`--json` 只向标准输出返回结构化结果，不在 `.browser-test/` 保存 JSON。Agent 自行写入的结构化用例 JSON 和步骤 JSON 必须放在系统临时目录，调用完成后清理；可供人审阅的 `.feature` 只写入 `.browser-test/features/`。
@@ -153,7 +153,7 @@ node "<Skill目录>/scripts/browser-test.mjs" --help
 
 图片 URL 上传使用 `upload` 动作：`{"type":"upload","targetId":"tN"}`，同时提供当前步骤的 `write.sourceText` 和 `write.expected`。目标须为最新观测中带 `upload` 元数据的 `file` 控件；隐藏文件输入由可见上传区域关联。上传地址由 CLI 固定从当前步骤原文提取，Agent 不解析或返回 urls，也不临时编写 URL 提取脚本；批量上传由 CLI 保留全部 URL 的原文顺序，单控件须支持多文件；多槽位可在动作中增加 `targetIds`，首项等于 `targetId`，所有目标须属于同一字段并按槽位顺序与 URL 一一对应。多槽位逐一核验新增预览并按实际写入次数计入预算。每次最多 10 张、单张不超过 20 MiB。执行器限时下载、校验图片和 `accept`、调用浏览器上传并在关闭会话后清理临时文件；后续依据对应区域的预览、上传中状态和错误核验，不能仅凭文件选中或命令成功判定完成，不得在报错后重发上传。
 
-`run` 不使用当前 Agent：步骤由 CLI 规则解释（输入、选择、切换、勾选、图片上传、点击、受限按键、登录前提、页面文本与控件、列表记录和步骤激活状态断言），页面元素选择与判定只使用 TypeSafe jev。填写值、上传地址与写入依据全部取自步骤原文，TypeSafe 只在已观测的目标里选择；点击和按 Enter 原文没有预期，只要求“页面已有对应响应”，由 TypeSafe 基于页面证据判定。规则无法解释的句式该步骤直接受阻，请改写为支持的句式。TypeSafe 任一次调用失败（含 HTTP 451 地域限制）即中止整次运行，剩余步骤与场景记为未执行；不要为此改用其他途径判定或替用户回复。视觉断言向 jev 提供经内存缩放和补白适配官方尺寸的真实截图，保留原始截图。
+`run` 不使用当前 Agent：步骤由 CLI 规则解释（输入、选择、切换、勾选、图片上传、点击、受限按键、登录前提、页面文本与控件、列表记录和步骤激活状态断言），需要模型参与的元素选择与判定只使用 TypeSafe jev。填写值、上传地址与写入依据全部取自步骤原文，TypeSafe 只在已观测的目标里选择；点击和按 Enter 原文没有预期，只要求“页面已有对应响应”，由 TypeSafe 基于页面证据判定。规则无法解释的句式该步骤直接受阻，请改写为支持的句式。TypeSafe 任一次调用失败（含 HTTP 451 地域限制）即中止整次运行，剩余步骤与场景记为未执行；不要为此改用其他途径判定或替用户回复。视觉断言向 jev 提供经内存缩放和补白适配官方尺寸的真实截图，保留原始截图。
 
 仅不带 `--steps` 的 `feature gen` 会请求当前 Agent 起草步骤，按下列方式协作；`run` 运行期间 Agent 只需启动 CLI、转达进度与结果，处理人工接管。
 
@@ -189,7 +189,7 @@ CLI 在每个场景和步骤开始、阶段变化、步骤结果及场景结束�
 
 请求 Web 执行或报告时，说明当前 `run` 支持单应用 Web 用例（含明确要求的写操作）：入口地址须写在用例的 Given 中，登录态默认从独立的 `.browser-test/states/`（或 `BROWSER_TEST_AUTH_STATE_DIR`）按入口 origin 与 profile 复用；自动文件缺失或失效时先尝试一次 Chrome profile（默认 `Default`，可用 `--profile` 指定），仍需登录时人工接管。`--state` 显式指定已有文件且不自动回退 profile；`--no-state` 禁用加载、保存和 profile 导入，与前两者互斥。profile 导入后进入入口站点的非登录页面，或接管恢复后离开登录页时保存（默认打开可见窗口，`--headless` 下无法接管），允许当前 When 步骤明确要求的创建、编辑、删除和确认操作；无原文依据、目标不唯一、证据不足或超出预算（每步 10 次动作、5 分钟）则 BLOCKED。写入命令报错后只核验、等待或停止，不自动重发；同一步骤的同名目标同类写操作不重复执行。Given 不擅自补造前提数据，Then 只取证，不自行添加清理步骤。产物在 `.browser-test/artifacts/<时间>/`（`result.json`、`report.md`、`trace.log`、`shots/`）。MSW 尚未实现。不得用临时提示词、手写 feature、其他浏览器工具或模拟报告冒充该 CLI 的执行结果。
 
-草案生成由当前 Agent 完成；`run` 的元素选择与页面、截图判定只使用 TypeSafe jev，不降级给当前 Agent。Web `run` 会启动浏览器，不读取业务源码及项目预设，不修改 browser-opt 的 Workflow。无需自行缩短登录条件或用系统标题代替用户身份和受保护页面内容。
+草案生成由当前 Agent 完成；`run` 需要模型参与时只使用 TypeSafe jev，不降级给当前 Agent。Web `run` 会启动浏览器，不读取业务源码及项目预设，不修改 browser-opt 的 Workflow。无需自行缩短登录条件或用系统标题代替用户身份和受保护页面内容。
 
 草稿编辑以 `<草案>.preview.feature` 为唯一依据，支持通过 diff-review 调整完整内容。审阅和最终生成直接读取当前预览，保留步骤、SKU、业务库、注释及顺序，不读取旧临时 JSON。已有同名预览不会被新建草稿覆盖；目标文件存在且未指定覆盖或合并时保留预览并提示。待确认项以正文标记为准，不以文件头的历史计数为准。
 
