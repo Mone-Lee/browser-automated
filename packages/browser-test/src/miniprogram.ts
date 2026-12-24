@@ -72,7 +72,7 @@ export function createMiniPort(project?: string): BrowserPort {
   let words: string[] = [];
   let latest: Observation | undefined;
   const mini: MiniSession = {
-    info: { project: basename(ide.path), skill: '0.4.2', versionRelation: ide.versionRelation, sdk: system.SDKVersion, build: 'unavailable', ide: 'unavailable', login: '已登录', permission: 'unavailable' },
+    info: { project: basename(ide.path), skill: ide.skillVersion, versionRelation: ide.versionRelation, sdk: system.SDKVersion, build: 'unavailable', ide: 'unavailable', login: '已登录', permission: 'unavailable' },
     reveal(node) {
       const scroll = ancestors(node).find(parent => parent.name === 'scroll-view');
       const snapshot = mini.snapshot!;

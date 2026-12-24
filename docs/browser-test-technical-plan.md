@@ -203,7 +203,7 @@ sequenceDiagram
 
 小程序复用 Gherkin 审阅、步骤规则、TypeSafe jev 判定和报告。运行前按平台选择执行器，分别处理 Web 地址与小程序页面入口。
 
-1. 本机使用 wechatide 0.4.2，通过 `check_wechatide_status` 检查版本、授权和登录状态。
+1. 使用适配基准调用状态接口，检查版本关系、授权和登录。[微信官方 Skills 文档](https://developers.weixin.qq.com/miniprogram/dev/devtools/Skills.html)示例使用 `-t check_devtools_status` 和 `skill.yaml`，本机 0.4.2 使用位置参数 `check_wechatide_status` 和 `SKILL.md`。不得混用两套返回字段或在失败后换命令重放。
 2. 只连接用户已打开的项目。解析项目绝对路径，核对当前页、业务身份和数据前提，不读取业务源码、不改项目配置、不自动构造数据。
 3. 每个场景重新确认入口。动作前核对最新观测中的唯一目标，动作后重新采集页面证据。
 4. 通过 `wechatide` CLI 操作模拟器并采集局部截图。已实测购买弹层明细检查和两项售后商品的单选切换。
@@ -785,7 +785,7 @@ CLI 当前运行目录保留四类产物，避免为执行计划等内部状态�
 | `browser.ts` | 通过 browser-core 执行原子动作，采集快照、正文、表格行与截图，并提供 `BrowserPort` 接口供替换 |
 | `model.ts` | 调用方 AI 接口与本地文件通道，CLI 用于草案生成；运行时解释与判定回退仅供显式注入 model 的库调用；不读取调用方模型凭据 |
 | `typesafe-judge.ts` | 使用 TypeSafe SDK 调用 jev，选择普通页面元素并判定页面或截图条件；结论与已有证据绑定，服从剩余时间预算 |
-| `wechatide.ts`、`miniprogram.ts`、`mini-executor.ts` | 调用微信开发者工具 0.4.2，完成环境门禁、小程序操作、观测与调试取证 |
+| `wechatide.ts`、`miniprogram.ts`、`mini-executor.ts` | 调用微信开发者工具，完成环境门禁、小程序操作、观测与调试取证 |
 | `browser.ts` / `browser-core/auth-state.ts`（已实现） | 按入口 origin 与 profile 选择登录态，支持配置回退、复核及保存；与 `browser-opt` 共用底层规则与文件格式，默认目录独立 |
 | `verdict.ts` | 确定性规则优先，AI 判断兜底，统一输出 PASS／FAIL／BLOCKED；采集不完整时不下“不存在”类结论 |
 | `report.ts` | 创建运行目录，生成 `result.json`、`report.md` 与失败步骤摘要 |
@@ -926,7 +926,7 @@ A6 的“结果不明不重复提交”在上轮为延期项，本设计将其�
 | 风险 | 控制 |
 | --- | --- |
 | 自然语言含义不明确 | 报告原文、候选和截图并 BLOCKED；稳定后再沉淀规则 |
-| `wechatide` 版本或工具参数变化 | 每次运行读取安装包随附 Skill；先检查 `versionRelation`，不在代码中写死未验证参数 |
+| `wechatide` 版本或工具参数变化 | 检查 `versionRelation`，版本有差异时按实际调用结果判断兼容性，跳过检查或版本关系未知时停止 |
 | 小程序自定义组件无法稳定定位 | 按实际页面观测限定候选；无法唯一定位或不可见时 BLOCKED，不要求改业务代码 |
 | 模拟器通过被当成真机通过 | 报告记录 runtime 为 devtools；授权、原生组件和设备能力另做真机验证 |
 | 页面缺陷被固化为预期 | 预期只来自 feature；页面实际结果只作为 actual |

@@ -318,7 +318,7 @@ profile 导入后首次确认已进入入口站点的非登录页面时保存；
 
 ## 微信开发者工具模拟器
 
-使用本机 wechatide 0.4.2 和 Node.js 24+。配置 TYPESAFE_API_KEY，先在开发者工具内打开目标项目、登录业务账号并进入已确认页面。工具不会打开、刷新或编译项目。多项目须用绝对路径消歧。只有用户确认项目及当前构建为测试环境后，才能指定测试项目变量。
+使用本机 wechatide 和 Node.js 24+。0.4.2 是适配基准，工具版本有差异时仍会检查项目列表和模拟器当前页。无需单独安装 Agent Skill。配置 TYPESAFE_API_KEY，先在开发者工具内打开目标项目、登录业务账号并进入已确认页面。工具不会打开、刷新或编译项目。多项目须用绝对路径消歧。只有用户确认项目及当前构建为测试环境后，才能指定测试项目变量。
 
 ```bash
 export BROWSER_TEST_MINIPROGRAM_TEST_PROJECT="/absolute/path/to/test-project"
