@@ -56,7 +56,8 @@ function describeUnavailable(error: unknown): string {
   if (/\b451\b|not available in your region/iu.test(message)) {
     return 'TypeSafe jev 拒绝当前网络出口（HTTP 451，服务在该地域不可用）。请使用 TypeSafe 支持的网络出口，或联系 TypeSafe 支持确认账号可用地区；修改 API Key 或 TYPESAFE_BASE_URL 不能绕过地域限制。';
   }
-  return message;
+  const cause = (error as { cause?: { cause?: { code?: string } } })?.cause?.cause?.code;
+  return cause ? `${message} (${cause})` : message;
 }
 
 /** 仅凭明确的地域或认证错误停用服务；单次超长、超时和临时错误不影响后续请求。 */

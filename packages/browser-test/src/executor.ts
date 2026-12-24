@@ -562,7 +562,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
     if (polls) ctx.trace(`page-loading-wait durationMs=${Date.now() - loadingStarted} polls=${polls}`);
     const id = `o${++ctx.counters.observation}`;
     const shot = join(ctx.shotsDir, `${String(ctx.counters.observation).padStart(2, '0')}.png`);
-    const observation = ctx.port.observe(id, shot, visualObservation, rowClick ?? undefined);
+    const observation = await ctx.port.observe(id, shot, visualObservation, rowClick ?? undefined);
     attachActions(observation);
     if (ctx.navigationHistory?.length) observation.evidence.push({ id: `${id}-navigation`, kind: 'page', source: 'navigation-history', actual: [...ctx.navigationHistory] });
     ctx.observations.set(id, observation);

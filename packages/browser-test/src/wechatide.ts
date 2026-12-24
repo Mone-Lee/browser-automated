@@ -1,7 +1,7 @@
 /** 封装微信开发者工具命令行调用，只连接已经运行的项目，不打开窗口或更改构建。 */
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { isAbsolute, join, resolve } from 'node:path';
 
 export interface MiniPage {
@@ -23,6 +23,8 @@ export interface DevtoolsConnection {
   initial: MiniPage;
   /** 重新读取模拟器的当前页面信息。 */
   current(): MiniPage;
+  /** 并行读取同一页面的独立信息，不用于操作控件。 */
+  read<T>(tool: string, ...args: string[]): Promise<T>;
   /** 在当前项目中调用指定工具，自动附带项目路径和所需的授权参数。 */
   call<T>(tool: string, ...args: string[]): T;
 }
@@ -42,12 +44,18 @@ interface DevtoolsStatus {
   cliTokenRequired: boolean;
 }
 
+/** 工具可能把错误放在外层、内层结果或文本中的结构化响应里。 */
 type ResponseBody = {
   ok?: boolean;
   success?: boolean;
   isError?: boolean;
   error?: unknown;
   errorType?: string;
+  code?: string | number;
+  errorCode?: string | number;
+  message?: string;
+  errMsg?: string;
+  details?: unknown;
   status?: string;
   pending?: boolean;
   taskId?: string;
@@ -59,20 +67,59 @@ type ResponseBody = {
 const SKILL_BASELINE = '0.4.2';
 
 /**
+ * 提取错误详情
+ * 只保留格式受限的错误码和已知诊断短语，避免把路径、凭据或页面数据写入报告。
+ * 外层可能只给出通用错误类型，具体原因需要从内层错误中提取。
+ */
+function failureDetails(body: ResponseBody): string {
+  const details = new Set<string>();
+  const phrases = [
+    /(?:timed? ?out|超时)(?:(?: after)? *\d{1,6} *(?:ms|秒))?/giu,
+    /can(?:no|'?)t find runtimeid|connection (?:closed|refused|reset)|socket hang up|target closed|page not found|not connected/giu,
+    /登录用户不是该小程序的开发者|登录过期|未登录|未授权|权限不足|连接断开|连接失败|页面不存在|模拟器未运行/gu,
+  ];
+  function collect(value: unknown, depth: number) {
+    if (depth > 5 || value == null) return;
+    if (typeof value === 'string') {
+      if (value.trimStart().startsWith('{')) {
+        try { collect(JSON.parse(value), depth + 1); } catch { /* 忽略不完整的响应 */ }
+        return;
+      }
+      for (const pattern of phrases) {
+        for (const phrase of value.match(pattern) ?? []) details.add(phrase);
+      }
+      return;
+    }
+    const part = value as ResponseBody;
+    for (const code of [part.errorType, part.code, part.errorCode]) {
+      if (typeof code !== 'string' && typeof code !== 'number') continue;
+      if (/^(?:-?\d{1,7}|[A-Z][A-Z_]{1,47})$/u.test(String(code))) details.add(String(code));
+    }
+    for (const field of [part.message, part.errMsg, part.error, part.details, part.result]) collect(field, depth + 1);
+    if (Array.isArray(part.content)) {
+      for (const item of part.content) collect(item?.text, depth + 1);
+    }
+  }
+  collect(body, 0);
+  return details.size ? '：' + [...details].slice(0, 6).join('，') : '';
+}
+
+/**
+ * 解析工具响应
  * 逐层检查嵌套结果和文本中的错误，校验通过后返回最外层的 result。
  * 待授权、调用失败或响应格式异常时抛出错误，避免暴露原始响应和登录凭据。
  */
 export function decodeResponse<T>(body: ResponseBody, tool: string): T {
   for (let part: ResponseBody | undefined = body; part && typeof part === 'object'; part = part.result) {
     if (part.pending || part.status === 'pending') throw new Error(`待授权或确认：${tool}，任务 ${part.taskId ?? '未知'}`);
-    if (part.ok === false) throw new Error(`${tool} 调用失败：${part.errorType ?? '工具返回失败'}`);
-    if (part.success === false) throw new Error(`${tool} 内层 MCP 调用失败`);
-    if (part.isError || part.error) throw new Error(`${tool} 内层 MCP 错误`);
+    if (part.ok === false) throw new Error(`${tool} 调用失败${failureDetails(part)}`);
+    if (part.success === false) throw new Error(`${tool} 内层 MCP 调用失败${failureDetails(part)}`);
+    if (part.isError || part.error) throw new Error(`${tool} 内层 MCP 错误${failureDetails(part)}`);
     for (const item of part.content ?? []) {
       if (item.text?.startsWith('{')) {
         let nested;
         try { nested = JSON.parse(item.text); } catch { continue; }
-        if (nested.success === false || nested.error) throw new Error(`${tool} 内层 MCP 错误`);
+        if (nested.success === false || nested.error) throw new Error(`${tool} 内层 MCP 错误${failureDetails(nested)}`);
       }
     }
   }
@@ -81,10 +128,13 @@ export function decodeResponse<T>(body: ResponseBody, tool: string): T {
 }
 
 /**
- * 同步执行一次开发者工具命令，超时上限为 15 秒。
- * 优先解析响应中的具体错误，进程正常退出且响应校验通过后才返回结果。
+ * 调用开发者工具
+ * 独立的页面读取可异步执行，操作命令保持串行，超时上限为 15 秒。
+ * 失败时记录动作和命令耗时，省略项目路径、输入值和授权参数。
  */
-function invoke<T>(tool: string, ...args: string[]): T {
+function command<T>(tool: string, args: string[], asyncRead: true): Promise<T>;
+function command<T>(tool: string, args: string[], asyncRead: false): T;
+function command<T>(tool: string, args: string[], asyncRead: boolean): T | Promise<T> {
   const clientName = 'Codex';
   const timeoutMs = 15_000;
   // 用临时文件接收响应，避免工具退出时管道中的数据被截断。
@@ -95,28 +145,46 @@ function invoke<T>(tool: string, ...args: string[]): T {
   // 删除文件名后仍可读写，关闭两个描述符后文件自动释放。
   unlinkSync(file);
   rmSync(dir, { recursive: true });
-  let processResult;
-  let raw;
-  try {
-    processResult = spawnSync('wechatide', ['-c', clientName, tool, ...args], {
-      stdio: [
-        'ignore', // 标准输入：命令参数已提供全部输入
-        output,   // 标准输出：将响应写入临时文件
-        'ignore', // 标准错误：忽略诊断日志，从响应中解析错误
-      ],
-      timeout: timeoutMs,
-    });
-    raw = readFileSync(input, 'utf8');
-  } finally {
-    closeSync(output);
-    closeSync(input);
+  const started = performance.now();
+  const argv = ['-c', clientName, tool, ...args];
+  const options = { stdio: ['ignore' as const, output, 'ignore' as const], timeout: timeoutMs };
+  function finish(status: number | null, error?: Error): T {
+    let raw;
+    try {
+      raw = readFileSync(input, 'utf8');
+    } finally {
+      closeSync(output);
+      closeSync(input);
+    }
+    const elapsed = Math.round(performance.now() - started);
+    const index = args.indexOf('--action');
+    const action = index < 0 ? '' : args[index + 1] ?? '';
+    const label = /^[a-zA-Z]{1,40}$/u.test(action) ? tool + '.' + action : tool;
+    const context = `${label}（耗时 ${elapsed} ms）`;
+    if (error) throw new Error((error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? `${context} 命令超时` : `${context} wechatide 不可用`);
+    let body;
+    try { body = JSON.parse(raw); } catch { throw new Error(`${context} 进程失败或响应无效`); }
+    const value = decodeResponse<T>(body, context);
+    if (status !== 0) throw new Error(`${context} 进程异常退出`);
+    return value;
   }
-  if (processResult.error) throw new Error((processResult.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? `${tool} 命令超时` : 'wechatide 不可用');
-  let body;
-  try { body = JSON.parse(raw); } catch { throw new Error(`${tool} 进程失败或响应无效`); }
-  const value = decodeResponse<T>(body, tool);
-  if (processResult.status !== 0) throw new Error(`${tool} 进程异常退出`);
-  return value;
+  if (!asyncRead) {
+    const result = spawnSync('wechatide', argv, options);
+    return finish(result.status, result.error);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const child = spawn('wechatide', argv, options);
+    let failure: Error | undefined;
+    child.on('error', error => { failure = error; });
+    child.once('close', (status, signal) => {
+      if (signal === 'SIGTERM') failure = Object.assign(new Error(), { code: 'ETIMEDOUT' });
+      try { resolve(finish(status, failure)); } catch (error) { reject(error); }
+    });
+  });
+}
+
+function invoke<T>(tool: string, ...args: string[]): T {
+  return command<T>(tool, args, false);
 }
 
 /**
@@ -151,6 +219,10 @@ export function connectDevtools(project?: string): DevtoolsConnection {
     return invoke<T>(tool, '--project', path, ...args, ...auth);
   }
 
+  async function read<T>(tool: string, ...args: string[]): Promise<T> {
+    return command<T>(tool, ['--project', path, ...args, ...auth], true);
+  }
+
   /** 实时读取模拟器当前页，页面路径为空或页面标识无效时抛出错误。 */
   function current() {
     const { currentPage } = call<{ currentPage: MiniPage }>('automation_runtime_info', '--action', 'currentPage');
@@ -159,5 +231,5 @@ export function connectDevtools(project?: string): DevtoolsConnection {
     return currentPage;
   }
   const skillVersion = typeof status.skillVersion === 'string' ? status.skillVersion.trim() : '';
-  return { path, skillVersion: skillVersion || 'unavailable', versionRelation: status.versionRelation, current, call, initial: current() };
+  return { path, skillVersion: skillVersion || 'unavailable', versionRelation: status.versionRelation, current, call, read, initial: current() };
 }
