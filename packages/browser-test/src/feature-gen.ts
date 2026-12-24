@@ -7,7 +7,7 @@ import { validAddress } from './feature-address.js';
 import type { PageVisit } from './feature-address.js';
 import { importXMind } from './xmind.js';
 import type { ModelClient } from './model.js';
-import { ASSERTION_GUIDANCE } from './step-rules.js';
+import { ASSERTION_GUIDANCE, miniRule } from './step-rules.js';
 import type { XMindCase, XMindImport, XMindNode } from './types.js';
 
 /** 统一生成输入；流程入口地址仅由流程文件导入，不采信起草模型提供的地址。 */
@@ -319,6 +319,30 @@ export function requireTestDataConfirmation(draft: FeatureDraft, review?: DataRe
   }
 }
 
+/**
+ * 小程序取证能力审查
+ * 按执行时的步骤语义检查句式和证据范围。起草时保留原步骤并追加缺口，正式写入前重新检查。
+ * 静态检查无法确认模拟器中的实际布局、可见性和数据，仍需运行时复核。
+ */
+function checkMiniEvidence(steps: DraftStep[], mode: 'draft' | 'review') {
+  let semantic: Exclude<DraftStep['keyword'], 'And'> = 'Given';
+  for (const step of steps) {
+    if (step.keyword !== 'And') semantic = step.keyword;
+    if (!step.text) continue;
+    const rule = miniRule(semantic, step.text);
+    let gap: string | undefined;
+    if (!rule) {
+      gap = `当前小程序执行器无法解释该 ${semantic} 步骤，需补充对应的执行或取证规则`;
+    } else if (rule.kind === 'text' && rule.values.length !== 1) {
+      gap = '页面文本只能核验一个目标，无法同时证明多个文本或其所属关系';
+    }
+    if (!gap) continue;
+    const issue = '小程序取证能力不足，' + gap;
+    if (mode === 'review') throw new Error(`${issue}（${step.keyword} ${step.text}）`);
+    if (!step.todo?.includes(issue)) step.todo = step.todo ? step.todo + '；' + issue : issue;
+  }
+}
+
 /** 结构校验：前提须按职责拆分，待确认问题须具体。违规直接拒绝，由起草方按提示重写。 */
 export function requireDraftStructure(scenario: DraftScenario): void {
   const firstWhen = scenario.steps.findIndex(step => step.keyword === 'When');
@@ -372,6 +396,7 @@ function buildScenario(item: XMindCase, steps: DraftStep[], source: string, cont
   // 资料整理时标注的“需确认”必须落为待确认项
   if (original.includes('需确认') && !steps.some(step => step.todo)) steps[0].todo = '原文标注“需确认”，请核对';
   requireTestDataConfirmation({ source, scenarios: [scenario] }, context?.dataReview);
+  if (scenario.platform === 'miniprogram') checkMiniEvidence(steps, 'draft');
   requireDraftStructure(scenario);
   return scenario;
 }
@@ -576,6 +601,9 @@ export async function reviewFeatureDraft(draft: FeatureDraft, output: string, st
 
 /** 按明确策略写入已审阅内容；默认使用排他创建，覆盖与合并必须由调用方显式指定。 */
 export async function saveFeatureDraft(draft: FeatureDraft, output: string, strategy: ExistingFeatureStrategy = 'create'): Promise<string[]> {
+  for (const scenario of draft.scenarios) {
+    if (scenario.platform === 'miniprogram') checkMiniEvidence(scenario.steps, 'review');
+  }
   if (draft.scenarios.some(scenario => scenario.steps.some(step => step.todo || !step.text || /TODO\s*\(确认\)/u.test(step.text)))) {
     throw new Error('仍有待确认内容，请解决或删除相关步骤后重新审阅');
   }
@@ -671,6 +699,7 @@ export async function reviewPreview(content: string, output: string, strategy: E
         return match ? [match[1]] : [];
       });
       const nonWeb = parsed.platform === 'miniprogram';
+      if (nonWeb) checkMiniEvidence(scenario.steps, 'review');
       if (!nonWeb && (!addresses.length || addresses.some(url => !validAddress(url)))) throw new Error(`场景缺少有效访问地址：${scenario.title}`);
     }
     const draft = { source, scenarios: parsed.scenarios.map(scenario => ({ title: scenario.title, platform: parsed.platform, modulePath: module, steps: [] })) };

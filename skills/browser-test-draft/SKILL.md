@@ -14,7 +14,7 @@ description: 起草或修改 browser-test 的 Gherkin（feature gen、--steps �
 3. 结果 JSON 顶层写入 `"rulesVersion"`；每条 case 写入 `dataReview: {required, basis, missing}`。
 4. 通过 `--steps` 传入，或在 agent-request 中回复同样结构。
 5. CLI 拒绝草案时，按报错逐条修正后重新提交，不要绕过校验，不要通过放宽措辞让校验通过。
-6. 起草完成及预览转正式文件前，按当次 `feature rules` 的“当前 Web run 支持的 Then 句式”逐条自检，And 按最近的 Given/When/Then 继承语义。语义合理、Gherkin 语法合法或已被用户确认，不等于执行器能解释；尚不支持的句式保留原预期并加具体工具能力 TODO，不描述为可执行。
+6. 起草完成及预览转正式文件前，按平台核对当次 `feature rules` 中的 Web 断言句式或小程序取证范围，And 按最近的 Given/When/Then 继承语义。语义合理、Gherkin 语法合法或已被用户确认，不等于执行器能解释；尚不支持的句式保留原预期并加具体工具能力 TODO，不描述为可执行。
 
 ## CLI 会拒绝的情况
 
