@@ -139,6 +139,10 @@ node "<Skill目录>/scripts/browser-test.mjs" --help
 
 ## 浏览器窗口管理
 
+Web 验证默认使用有头浏览器，不传 `--headless`。用户在提示词中明确要求“使用无头模式”“使用 headless 浏览器”或“不要弹出浏览器窗口”时，为本次 `run` 追加 `--headless`。无头模式可复用登录态，但无法人工接管登录。
+
+> 用 browser-test 以无头模式执行 `.browser-test/features/example.feature`。
+
 `run` 默认关闭当前项目之前登记的托管窗口，再创建新会话，仅复用登录态。用户在 prompt 中明确要求“不清理之前窗口”“保留之前的浏览器窗口”或“新开窗口并保留旧窗口”时，追加 `--keep-previous-browser`；不要把运行模式写进 Gherkin 业务步骤。用户要求默认清理时不传该参数。
 
 `--keep-previous-browser` 仅跳过启动前的旧会话清理，不复用旧页面，也不改变本次运行结束时的关闭行为。保留的旧会话继续登记，之后未传该参数的运行会统一清理。此参数不表示允许并发运行流程。
