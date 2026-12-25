@@ -55,6 +55,11 @@ type ResponseBody = {
   errorCode?: string | number;
   message?: string;
   errMsg?: string;
+  /** 命令行将原始业务错误放在单数形式的详情中。 */
+  detail?: unknown;
+  rawResult?: unknown;
+  errcode?: string | number;
+  errmsg?: string;
   details?: unknown;
   status?: string;
   pending?: boolean;
@@ -74,9 +79,10 @@ const SKILL_BASELINE = '0.4.2';
 function failureDetails(body: ResponseBody): string {
   const details = new Set<string>();
   const phrases = [
-    /(?:timed? ?out|超时)(?:(?: after)? *\d{1,6} *(?:ms|秒))?/giu,
+    /(?:\btimed? ?out\b|超时)(?:(?: after)? *\d{1,6} *(?:ms|秒))?/giu,
     /can(?:no|'?)t find runtimeid|connection (?:closed|refused|reset)|socket hang up|target closed|page not found|not connected/giu,
     /登录用户不是该小程序的开发者|登录过期|未登录|未授权|权限不足|连接断开|连接失败|页面不存在|模拟器未运行/gu,
+    /(?:请求|操作|访问|调用)(?:过于|太)?频繁|频率超限|超过调用限制|系统繁忙|网络异常|网络错误|请重新登录|appid(?:不存在|无效|校验失败)|invalid appid|too many requests|rate limit exceeded|ECONNRESET|ETIMEDOUT|ENOTFOUND/giu,
   ];
   function collect(value: unknown, depth: number) {
     if (depth > 5 || value == null) return;
@@ -91,16 +97,19 @@ function failureDetails(body: ResponseBody): string {
       return;
     }
     const part = value as ResponseBody;
-    for (const code of [part.errorType, part.code, part.errorCode]) {
+    for (const code of [part.errorType, part.code, part.errorCode, part.errcode]) {
       if (typeof code !== 'string' && typeof code !== 'number') continue;
       if (/^(?:-?\d{1,7}|[A-Z][A-Z_]{1,47})$/u.test(String(code))) details.add(String(code));
     }
-    for (const field of [part.message, part.errMsg, part.error, part.details, part.result]) collect(field, depth + 1);
+    for (const field of [part.message, part.errMsg, part.errmsg, part.error, part.detail, part.rawResult, part.details, part.result]) collect(field, depth + 1);
     if (Array.isArray(part.content)) {
       for (const item of part.content) collect(item?.text, depth + 1);
     }
   }
   collect(body, 0);
+  if (details.has('APPID_ERROR') && [...details].some(value => /ETIMEDOUT|timed? ?out|超时/iu.test(value))) {
+    return '：微信开发者工具校验 AppID 时超时（' + [...details].slice(0, 6).join('，') + '）';
+  }
   return details.size ? '：' + [...details].slice(0, 6).join('，') : '';
 }
 
