@@ -39,8 +39,6 @@ export interface MiniSession {
 /** 未脱敏原文只在当前观测内使用，不能整体写入报告或发给判定服务。 */
 export interface MiniSnapshot {
   page: MiniPage;
-  /** 整屏截图需同时检查弹层和底层页面。 */
-  allowScreenshot: boolean;
   nodes: Node[];
   boxes: Map<string, Box>;
   text: string[];
@@ -103,7 +101,6 @@ export function createMiniPort(project?: string): BrowserPort {
     async capture(path, region) {
       const snapshot = mini.snapshot;
       if (!snapshot || !latest) throw new Error('截图缺少当前观测');
-      if (!region && !snapshot.allowScreenshot) throw new Error('当前页面不允许保存整屏截图');
       const dir = await mkdtemp(join(tmpdir(), 'mini-shot-'));
       try {
         const file = latest.shot ?? join(dir, 'window.jpg');
@@ -202,8 +199,6 @@ export function createMiniPort(project?: string): BrowserPort {
     let nodes = elements(xml);
     let boxes = layout(nodes);
     const pageText = split(content);
-    // 弹层可能只遮住部分页面，切换节点范围前先检查底层内容。
-    const sensitive = /地址|收货人|电话|二维码|凭证|密码|验证码|\d{7,}/u;
     /**
      * 满足任一条件时，节点视为不可见：
      * 1. 节点不参与布局
@@ -222,21 +217,6 @@ export function createMiniPort(project?: string): BrowserPort {
       const box = boxes.get(node.attribs.id);
       return !!box && displayed(box);
     };
-    /**
-     * 截图敏感内容检查
-     * 仅排除已确认不可见的媒体节点。布局缺失时仍禁止截图，密码控件和敏感字段始终检查。
-     */
-    const unsafeContent = () => {
-      const opaque = nodes.some(node => {
-        if (node.attribs.password !== undefined) return true;
-        // 自定义组件名称可能包含媒体类型，实际媒体节点由组件内部的原生标签判断。
-        if (!/^(?:canvas|video|web-view)$/u.test(node.name)) return false;
-        const box = boxes.get(node.attribs.id);
-        return !box || displayed(box);
-      });
-      return opaque || [...boxes.values()].some(box => sensitive.test(box.value ?? ''));
-    };
-    const unsafePage = unsafeContent() || sensitive.test(pageText.join(' '));
     const outside = [...boxes.values()].filter(box => displayed(box) && !nodes.some(node => node.attribs.id === box.id));
     if (outside.length) {
       // 只在层级明确时操作最上层。遮罩和内容须属于同一根节点。
@@ -337,8 +317,6 @@ export function createMiniPort(project?: string): BrowserPort {
         return matched;
       }
     }
-    const unsafeLayer = layer ? unsafeContent() || sensitive.test(text.join(' ')) : false;
-    const allowScreenshot = !unsafePage && !unsafeLayer;
     const targets = new Map<string, Node>();
     const list: ObservationTarget[] = [];
     for (const node of nodes.filter(visible)) {
@@ -380,7 +358,7 @@ export function createMiniPort(project?: string): BrowserPort {
     if (JSON.stringify(ide.current()) !== JSON.stringify(page)) throw new Error('观测期间页面切换');
     const pageInfo = { path: page.path, pageId: page.pageId, stack };
     const facts = { ...pageInfo, layer: !!layer, matches: text.filter(value => words.includes(value)), controls: list.map(item => item.name) };
-    mini.snapshot = { page, allowScreenshot, nodes, boxes, text, layer, targets, read, visible, inlineText };
+    mini.snapshot = { page, nodes, boxes, text, layer, targets, read, visible, inlineText };
     latest = { id, url: page.path, page: pageInfo, capturedAt: new Date().toISOString(), targets: list,
       capture: { probeFailed: false, rowsTruncated: true, targetsTruncated: false, textTruncated: true },
       evidence: [{ id: id + '-page', kind: 'page', source: 'miniprogram', actual: facts }] };

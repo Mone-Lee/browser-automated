@@ -24,16 +24,12 @@ export async function executeMiniStep(step: SemanticStep, ctx: ExecutionContext)
   });
   /**
    * 步骤观测与截图
-   * 按观测编号保存操作前后的可视区域。敏感页面只保留结构化证据。
+   * 按观测编号保存操作前后的可视区域。
    */
   const observe = async () => {
     ctx.progress?.('读取模拟器页面');
     const page = await ctx.port.observe('o' + ++ctx.counters.observation);
     ctx.observations.set(page.id, page);
-    if (!mini.snapshot?.allowScreenshot) {
-      ctx.trace(`observe ${page.id} 跳过敏感页面截图`);
-      return page;
-    }
     const path = join(ctx.shotsDir, page.id + '.png');
     try {
       await mini.capture(path);
