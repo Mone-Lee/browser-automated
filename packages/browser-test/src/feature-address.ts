@@ -80,7 +80,7 @@ async function history(directory: string): Promise<PageVisit[]> {
 /** 合并本批地址问题，唯一历史地址直接复用；冲突保留候选，供终端与 Agent 集中确认。 */
 export async function prepareAddresses(draft: FeatureDraft, output: string): Promise<AddressRequest[]> {
   for (const scenario of draft.scenarios) {
-    if (scenario.platform !== 'miniprogram' && scenario.platform !== 'unsupported') {
+    if (scenario.platform !== 'unsupported') {
       const inferred = inferVisit(scenario);
       scenario.visit ??= inferred;
       if (!scenario.visit.url && inferred.url) Object.assign(scenario.visit, { url: inferred.url, source: inferred.source });

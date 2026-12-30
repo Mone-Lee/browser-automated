@@ -1,9 +1,11 @@
 # browser-automated
 
 > [!IMPORTANT]
-> `browser-test` **1.0.0 仅支持单应用 Web 执行**。微信小程序执行尚未实现。`browser-e2e` 已暂停。
+> `browser-test` **1.0.0 仅支持单应用 Web 执行**。小程序相关工作已封存。`browser-e2e` 已暂停。
 
-`browser-automated` 当前主要维护 `browser-opt`：一个面向真实 Chrome 的自然语言浏览器操作工具。它可以立即执行一次操作，也可以保存和复用项目级 Workflow，并为每次运行产出截图、页面快照、日志和 PASS/FAIL 报告。
+当前主线是用 **BDD + MSV + ego-lite** 实现 Web 前后端全链路冒烟测试。现有 `browser-test` 可以执行 Gherkin 场景并核验页面结果，后端取证尚未接入。
+
+`browser-opt` 是面向真实 Chrome 的自然语言浏览器操作工具。它可以立即执行一次操作，也可以保存和复用项目级 Workflow，并为每次运行产出截图、页面快照、日志和 PASS/FAIL 报告。
 
 `packages/browser-core/src` 存放共享的底层浏览器能力，但它不是独立发布的 npm package。`browser-e2e` 计划在未来复用这些能力，将自然语言需求沉淀为可重复执行的 Playwright 测试。
 
@@ -45,7 +47,7 @@ node packages/browser-test/dist/cli/browser-test.js run .browser-test/features/e
 
 运行报告位于 `.browser-test/artifacts/`，登录态位于 `.browser-test/states/`。默认同场景遇到 FAIL／BLOCKED 后停止后续步骤；`--continue-on-failure` 可继续普通失败后的步骤，但不能绕过 TypeSafe 服务失败导致的整次中止。
 
-后续命令、Feature 协议、运行产物、退出码及分步验收标准请见 [browser-test 技术设计文档](docs/browser-test-technical-plan.md)。文档区分当前 CLI 能力与小程序、MSW 等后续设计。
+后续命令、Feature 协议、运行产物、退出码及分步验收标准请见 [browser-test 技术设计文档](docs/browser-test-technical-plan.md)。文档区分当前 CLI 能力和全链路验收目标。
 
 ## browser-opt 特性
 

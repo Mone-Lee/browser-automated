@@ -218,6 +218,7 @@ async function judgeByAi(intent: StepIntent, condition: StepCondition, observati
         raw = await judge.judge({ step: intent.source.original, condition: condition.expected, observation, evidenceKind: condition.evidenceKind }, serviceTimeout);
         trace(`judge typesafe success condition=${condition.id} durationMs=${Date.now() - started} answer=${JSON.stringify({ status: (raw as RuleOutcome).status, evidenceIds: (raw as RuleOutcome).evidenceIds })}`);
       } catch (error) {
+        if (error instanceof JudgeUnavailableError) throw error;
         trace(`judge typesafe failed condition=${condition.id}: ${(error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').slice(0, 300)}`);
         // 没有 Agent 兜底时不降级：判定服务任何一次失败都中止整次运行，保证结果只来自同一种判定方式。
         if (!model) throw new JudgeUnavailableError(error instanceof Error ? error.message : String(error));
@@ -252,18 +253,4 @@ export function aggregate(checks: CheckResult[]): Verdict {
   if (checks.every(item => item.status === 'PASS')) return 'PASS';
   if (checks.some(item => item.status === 'FAIL')) return 'FAIL';
   return 'BLOCKED';
-}
-
-/** 小程序只提交局部脱敏事实。宿主已确认的矛盾不能被模型改判为通过。 */
-export async function judgeMini(judge: JudgeClient, original: string, observation: Observation, expected: string, matches: boolean, timeoutMs: number) {
-  const evidence = observation.evidence.slice(-1);
-  try {
-    const evidenceKind = evidence[0].source === 'screenshot' ? 'visual' : 'page';
-    const check = await judge.judge({ step: original, condition: expected, evidenceKind, observation: { ...observation, evidence, targets: [] } }, timeoutMs);
-    if (check.status === 'BLOCKED' || !check.evidenceIds.includes(evidence[0].id)) throw new Error('证据不足');
-    return { ...check, by: 'typesafe' as const, conditionId: 'c1', status: matches ? check.status : 'FAIL' as const };
-  } catch (error) {
-    if (error instanceof Error && error.message === '证据不足') return undefined;
-    throw new JudgeUnavailableError(error instanceof Error ? error.message : '判定调用失败');
-  }
 }

@@ -1,6 +1,6 @@
 /**
  * 运行产物：把一次 run 的结果落盘为 result.json（机器可读，含动作链与证据）和 report.md（人读，汇总用例状态并列出步骤）。
- * trace.log 与 shots/ 由执行过程直接写入，这里只负责结果文件，详细证据保留在结构化结果中。
+ * trace.log 与 shots/ 由执行过程直接写入，这里只负责结果文件，保证每个证据编号都能在报告中找到实际观测。
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -36,7 +36,6 @@ function renderReport(result: FeatureResult): string {
   for (const scenario of result.scenarios) counts[scenario.status] += 1;
   const lines = [`# ${result.feature}`, '', `结果：**${result.status}**（用例：PASS ${counts.PASS}，FAIL ${counts.FAIL}，BLOCKED ${counts.BLOCKED}）　平台：${result.platform}　数据模式：${result.dataMode}（真实环境验证）`, ''];
   for (const scenario of result.scenarios) lines.push(`## ${scenario.title}（${scenario.status}）`, '', ...scenario.steps.map(stepLine), '');
-  if (result.devtools) lines.push('[截图目录](shots/) · [详细证据](result.json) · [运行日志](trace.log)', '');
   lines.push(`环境：入口 ${result.environment.declaredUrl ?? '未声明'}，实际 ${result.environment.actualUrl ?? '未知'}`, `复现：\`${result.rerun}\``, '');
   return lines.join('\n');
 }

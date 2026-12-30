@@ -18,7 +18,7 @@ export interface FeatureScenario {
   title: string;
   line: number;
   /** 仅记录旧版场景内的显式声明，执行时以文件平台为准。 */
-  platform?: 'web' | 'miniprogram';
+  platform?: 'web';
   platformLine?: number;
   priority?: string;
   steps: FeatureStep[];
@@ -30,7 +30,7 @@ export interface ParsedFeature {
   file: string;
   source?: string;
   /** 文件统一的执行平台，未声明时兼容历史网页用例。 */
-  platform: 'web' | 'miniprogram';
+  platform: 'web';
   /** 仅记录文件头声明所在行。 */
   platformLine?: number;
   scenarios: FeatureScenario[];
@@ -66,8 +66,8 @@ export function parseFeature(content: string, file = '<feature>'): ParsedFeature
 
     if (text.startsWith('#')) {
       if (/^#\s*执行平台/u.test(text)) {
-        const value = /^#\s*执行平台\s*[:：]\s*(web|miniprogram)$/u.exec(text)?.[1];
-        if (value !== 'web' && value !== 'miniprogram') return fail(line, '执行平台必须为 web 或 miniprogram');
+        const value = /^#\s*执行平台\s*[:：]\s*(web)$/u.exec(text)?.[1];
+        if (value !== 'web') return fail(line, '仅支持 Web 执行平台');
         const target = scenario ?? feature;
         if (target.platformLine) fail(line, '执行平台重复或冲突');
         target.platform = value;
@@ -108,10 +108,6 @@ export function parseFeature(content: string, file = '<feature>'): ParsedFeature
   if (empty) fail(empty.line, `Scenario 缺少步骤：${empty.title}`);
   if (!feature.scenarios.length) fail(1, 'Feature 至少需要一个 Scenario');
   // 旧文件没有文件头声明时，未标记的场景仍按网页处理。
-  const fallback = feature.platform;
-  if (!feature.platformLine) feature.platform = feature.scenarios[0].platform ?? fallback;
-  const mixed = feature.scenarios.find(item => (item.platform ?? fallback) !== feature.platform);
-  if (mixed) fail(mixed.platformLine ?? mixed.line, '同一文件不能混合执行平台');
   return feature;
 }
 

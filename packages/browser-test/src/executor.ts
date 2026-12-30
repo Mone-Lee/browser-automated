@@ -99,13 +99,13 @@ const CHANGE_PRIORITY = {
 const INTERPRET_PROMPT = `你把一条 Gherkin 步骤解释为测试意图，只细化原文，不能引入原文没有的预期，不能用页面实际内容反推预期。
 只输出 JSON：{"kind":"login|precondition|interaction|assertion","scope":{"description":"操作或检查的范围"},"conditions":[{"id":"c1","expected":"原文拆出的一个可检查条件","evidenceKind":"page|data|visual","rule":可选}]}。
 Given 的 kind 为 login 或 precondition；When 为 interaction（登录动作可为 login）；Then 必须为 assertion，且每个检查项单独成条。
-Given 同时包含登录与页面、商品定位等业务前提时，登录状态必须拆为独立条件，不能把业务前提不成立解释为未登录。
+Given 同时包含登录与页面、对象定位等业务前提时，登录状态必须拆为独立条件，不能把业务前提不成立解释为未登录。
 rule 仅在能确定性判定时提供，类型之一：{"type":"text-present","text":""}、{"type":"text-absent","text":""}、{"type":"url-contains","value":""}、{"type":"target-present","role":"可选","name":""}、{"type":"target-absent","role":"可选","name":""}、{"type":"tab-selected","name":"原文页签名"}、{"type":"rows-exist"}、{"type":"rows-exist","column":"原文列名","text":"原文取值"}、{"type":"rows-all-contain","column":"可选的原文列名","text":""}。
-页面能验证的业务数据存在、数量或状态均归 page；例如“存在售卖中商品”应核验商品数据行，不能仅凭页签文字、筛选项或数量徽标证明存在商品。至少一条记录用 rows-exist；指定状态时仅在原文明示表格列名时提供 column；业务字段名不等于页面列名。所有行状态用 rows-all-contain 并限定原文列名，不能把整行其他列出现该词当作状态符合。无法可靠确定列名时不提供 rule，交由页面证据判定。
-只有原文明示要求数据库、接口响应或持久化结果等页面之外的直接证据时才归 data，且不要给 rule；不能因为句子包含“存在”或“商品库”就归 data。需要依据截图或布局判断的条件（例如元素并存、不遮挡）归 visual 且不要给 rule。
+页面能验证的业务数据存在、数量或状态均归 page；存在记录必须核验实际数据行，不能仅凭页签文字、筛选项或数量徽标证明。至少一条记录用 rows-exist；指定状态时仅在原文明示表格列名时提供 column；业务字段名不等于页面列名。所有行状态用 rows-all-contain 并限定原文列名，不能把整行其他列出现该词当作状态符合。无法可靠确定列名时不提供 rule，交由页面证据判定。
+只有原文明示要求数据库、接口响应或持久化结果等页面之外的直接证据时才归 data，且不要给 rule；不能因为句子包含存在关系或业务对象名称就归 data。需要依据截图或布局判断的条件（例如元素并存、不遮挡）归 visual 且不要给 rule。
 描述性目标（例如“操作列”）不是页面的字面元素名称，不要生成 target-present 规则；仅在原文明示元素名称时使用名称规则。
 控件名称和输入值必须保持原文，不得通过字符串替换把“请选择”改成“请已选择”。点击选择入口的完成条件应描述对应选择面板已打开；点击分类选项的完成条件应描述该项已选中或下级分类已展开，不得仅写“操作已完成”。
-When 也必须拆出原文动作完成后的可观测条件，例如“切换到售卖中页签”对应“售卖中页签已选中”，不额外要求存在记录；“查看操作列”对应操作列可见。只有原文确实无法明确解释时 conditions 才返回空数组，不因当前没有页面观测而省略条件。
+When 也必须拆出原文动作完成后的可观测条件，例如“切换到原文指定页签”对应“该页签已选中”，不额外要求存在记录；“查看操作列”对应操作列可见。只有原文确实无法明确解释时 conditions 才返回空数组，不因当前没有页面观测而省略条件。
 When 原文明示图片 URL 上传时，对“本步对应区域出现指定数量的新增图片预览、上传完成且无错误”这一直接完成条件设置 completion:"upload"，evidenceKind 为 page，不设置 rule。其他业务、文本或视觉预期不得设置 completion，必须另列条件独立核验。
 若输入的 entryOpened 为 true，说明宿主已经打开并核验了入口地址：不要为“打开页面”单独拆条件，只拆出原文中除打开入口之外的前提（例如已登录、存在某类数据）；没有其他前提时 conditions 返回空数组。`;
 
@@ -440,7 +440,6 @@ function gateDecision(decision: ActionDecision, latest: Observation, intent: Ste
 
 /** 执行一个步骤，返回带来源行号、动作链和检查结果的 StepResult；任何异常都转成 BLOCKED。 */
 export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Promise<StepResult> {
-  if (ctx.port.mini) return (await import('./mini-executor.js')).executeMiniStep(step, ctx);
   const source: StepIntent['source'] = { file: ctx.file, scenario: ctx.scenario, line: step.line, original: `${step.keyword} ${step.text}` };
   const rowClick = step.semantic === 'When' ? rowClickOf(step.text) : undefined;
   const clickKind = step.semantic === 'When' ? singleClickKind(step.text) : undefined;
@@ -562,7 +561,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
     if (polls) ctx.trace(`page-loading-wait durationMs=${Date.now() - loadingStarted} polls=${polls}`);
     const id = `o${++ctx.counters.observation}`;
     const shot = join(ctx.shotsDir, `${String(ctx.counters.observation).padStart(2, '0')}.png`);
-    const observation = await ctx.port.observe(id, shot, visualObservation, rowClick ?? undefined);
+    const observation = ctx.port.observe(id, shot, visualObservation, rowClick ?? undefined);
     attachActions(observation);
     if (ctx.navigationHistory?.length) observation.evidence.push({ id: `${id}-navigation`, kind: 'page', source: 'navigation-history', actual: [...ctx.navigationHistory] });
     ctx.observations.set(id, observation);
@@ -851,6 +850,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
           fastDecision = await ctx.judge.decide(intent, latest, actions, Math.max(1, Math.min(10_000, remaining())), { feedback: lastFeedback, agentFallback: Boolean(ctx.model), trace: ctx.trace });
           ctx.trace(`decide typesafe durationMs=${Date.now() - decisionStarted} kind=${fastDecision?.kind ?? 'agent'}`);
         } catch (error) {
+          if (error instanceof JudgeUnavailableError) throw error;
           const message = error instanceof Error ? error.message : String(error);
           ctx.trace(`decide typesafe failed durationMs=${Date.now() - decisionStarted}: ${message}`);
           if (!ctx.model) throw new JudgeUnavailableError(message);

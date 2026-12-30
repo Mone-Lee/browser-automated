@@ -23,10 +23,8 @@ import { EDIT_KEYS, PAGE_KEYS } from './step-rules.js';
 import { canScrollContainer, findUploadTarget, uploadPreviewIdentities } from './control-actions.js';
 
 export interface BrowserPort {
-  /** 仅模拟器提供项目摘要和页面特征，网页端沿用原有生命周期。 */
-  mini?: import('./miniprogram.js').MiniSession;
   /** 采集页面和可选截图。按业务行点击时，在裁剪前查找指定列的全部匹配行。 */
-  observe(id: string, shotPath?: string, visual?: boolean, rowClick?: RowClick): Observation | Promise<Observation>;
+  observe(id: string, shotPath?: string, visual?: boolean, rowClick?: RowClick): Observation;
   /** 只读检查页面加载标识，不采集快照或截图；未识别到标识不代表业务条件成立。 */
   isLoading?(): boolean;
   /** 加载遮罩存在时仍检查登录中断，让执行器转入登录态回退，不能据此判定业务页面就绪。 */
@@ -988,7 +986,33 @@ export function createBrowserPort(
     async handoff(message) {
       if (options.headless) return false;
       agent.handoff(message);
-      return waitForHandoff(message, resume);
+      // 后台调用沿用文件信号恢复机制，每次接管使用独立目录，避免旧信号恢复新任务。
+      if (!process.stdin.isTTY) {
+        const directory = await mkdtemp(join(tmpdir(), 'browser-test-handoff-'));
+        const signalFile = join(directory, 'resume');
+        try {
+          console.log(JSON.stringify({ type: 'handoff-required', message, signalFile, resume: 'done', cancel: 'q' }));
+          while (true) {
+            let answer = '';
+            try { answer = (await readFile(signalFile, 'utf8')).trim().toLowerCase(); } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            }
+            if (answer === 'q') return false;
+            if (['done', 'ok', '继续', '完成'].includes(answer)) {
+              resume();
+              return true;
+            }
+            await delay(250);
+          }
+        } finally { await rm(directory, { recursive: true, force: true }); }
+      }
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        const answer = await rl.question(`需要人工操作：${message}\n完成后按 Enter 继续，输入 q 取消：`);
+        if (answer.trim().toLowerCase() === 'q') return false;
+        resume();
+        return true;
+      } finally { rl.close(); }
     },
 
     close() {
@@ -999,35 +1023,4 @@ export function createBrowserPort(
       }
     },
   };
-}
-
-/** 两端共用人工操作信号，恢复后由各自执行器重新观测。 */
-export async function waitForHandoff(message: string, resume = () => {}) {
-  // 后台调用沿用文件信号恢复机制，每次接管使用独立目录，避免旧信号恢复新任务。
-  if (!process.stdin.isTTY) {
-    const directory = await mkdtemp(join(tmpdir(), 'browser-test-handoff-'));
-    const signalFile = join(directory, 'resume');
-    try {
-      console.log(JSON.stringify({ type: 'handoff-required', message, signalFile, resume: 'done', cancel: 'q' }));
-      while (true) {
-        let answer = '';
-        try { answer = (await readFile(signalFile, 'utf8')).trim().toLowerCase(); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        if (answer === 'q') return false;
-        if (['done', 'ok', '继续', '完成'].includes(answer)) {
-          resume();
-          return true;
-        }
-        await delay(250);
-      }
-    } finally { await rm(directory, { recursive: true, force: true }); }
-  }
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const answer = await rl.question(`需要人工操作：${message}\n完成后按 Enter 继续，输入 q 取消：`);
-    if (answer.trim().toLowerCase() === 'q') return false;
-    resume();
-    return true;
-  } finally { rl.close(); }
 }
