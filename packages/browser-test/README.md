@@ -28,7 +28,7 @@ node packages/browser-test/dist/cli/browser-test.js xmind list --xmind /path/to/
 - 用例的数据前提仍须核对；当前不建设 mock 场景或要求业务代码接入。
 - 先打通单应用 Web 用例闭环，支持用例明确要求的创建、编辑、删除及确认步骤；跨应用暂不执行。
 
-生成、解析与 Web 用例执行（首版）已实现。当前目标是通过 BDD + MSV + ego-lite 关联页面和后端证据，尚未完成全链路验收。
+当前版本支持生成、解析和执行单应用 Web 用例。页面验证通过仅表示页面结果符合预期，不代表后端服务已通过验证。
 
 ```bash
 node packages/browser-test/dist/cli/browser-test.js feature gen --xmind cases.xmind
@@ -60,9 +60,7 @@ const { cases, sheets, warnings } = await importXMind('/path/to/cases.xmind');
 
 `.browser-test/` 是本工具的固定产物根目录；Gherkin 位于 `features/`，运行产物位于 `artifacts/`。其中历史遗留的 `project.json` 不是本工具输入，使用者无需准备此文件。运行产物超过 10 份时，CLI 会提示从最旧目录开始手动清理，但不会自动删除。
 
-项目预设、源码辅助和可复现数据配置，等实际使用证明能够提高效率后再评估，不预先规定配置协议。
-
-完整流程及验收标准见[技术设计](../../docs/browser-test-technical-plan.md)。
+执行前请核对目标页面、账号和用例所需数据。缺少必要证据时，步骤结果为 `BLOCKED`。
 
 ## 引导生成与确认
 

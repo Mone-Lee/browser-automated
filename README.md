@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > `browser-test` **1.0.0 仅支持单应用 Web 执行**。小程序相关工作已封存。`browser-e2e` 已暂停。
 
-当前主线是用 **BDD + MSV + ego-lite** 实现 Web 前后端全链路冒烟测试。现有 `browser-test` 可以执行 Gherkin 场景并核验页面结果，后端取证尚未接入。
+`browser-test` 支持生成、审阅和执行 Gherkin 场景。当前报告核验页面结果，尚不能证明后端服务实际处理了本次请求。
 
 `browser-opt` 是面向真实 Chrome 的自然语言浏览器操作工具。它可以立即执行一次操作，也可以保存和复用项目级 Workflow，并为每次运行产出截图、页面快照、日志和 PASS/FAIL 报告。
 
@@ -47,7 +47,7 @@ node packages/browser-test/dist/cli/browser-test.js run .browser-test/features/e
 
 运行报告位于 `.browser-test/artifacts/`，登录态位于 `.browser-test/states/`。默认同场景遇到 FAIL／BLOCKED 后停止后续步骤；`--continue-on-failure` 可继续普通失败后的步骤，但不能绕过 TypeSafe 服务失败导致的整次中止。
 
-后续命令、Feature 协议、运行产物、退出码及分步验收标准请见 [browser-test 技术设计文档](docs/browser-test-technical-plan.md)。文档区分当前 CLI 能力和全链路验收目标。
+用例生成、审阅、登录接管和执行命令见 [browser-test 使用说明](packages/browser-test/README.md)。
 
 ## browser-opt 特性
 
