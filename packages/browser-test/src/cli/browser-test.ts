@@ -378,6 +378,10 @@ async function printRunSummary(result: FeatureResult, directory: string): Promis
     return total;
   }, { PASS: 0, FAIL: 0, BLOCKED: 0 });
   console.log(`\nResult: ${result.status} (${counts.PASS} passed, ${counts.FAIL} failed, ${counts.BLOCKED} blocked)   report: ${relative(process.cwd(), join(directory, 'report.md'))}`);
+  console.log(`文件摘要：${result.featureDigest}（仅页面验证）`);
+  for (const { line, environment } of result.scenarios) {
+    console.log(`第 ${line} 行：声明 ${environment?.declaredUrl ?? '无'}，选择 ${environment?.selectedUrl ?? '无'}（${environment?.source}），实际 ${environment?.actualUrl ?? '未知'}`);
+  }
   const artifacts = await artifactCleanupAdvice(resolve('.browser-test', 'artifacts'), directory);
   artifacts.forEach(line => console.log(line));
   process.exitCode = result.status === 'PASS' ? 0 : result.status === 'FAIL' ? 1 : 2;

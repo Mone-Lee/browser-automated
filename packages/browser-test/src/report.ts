@@ -34,8 +34,14 @@ function stepLine(step: StepResult): string {
 function renderReport(result: FeatureResult): string {
   const counts = { PASS: 0, FAIL: 0, BLOCKED: 0 };
   for (const scenario of result.scenarios) counts[scenario.status] += 1;
-  const lines = [`# ${result.feature}`, '', `结果：**${result.status}**（用例：PASS ${counts.PASS}，FAIL ${counts.FAIL}，BLOCKED ${counts.BLOCKED}）　平台：${result.platform}　数据模式：${result.dataMode}（真实环境验证）`, ''];
-  for (const scenario of result.scenarios) lines.push(`## ${scenario.title}（${scenario.status}）`, '', ...scenario.steps.map(stepLine), '');
+  const lines = [`# ${result.feature}`, '', `结果：**${result.status}**（用例：PASS ${counts.PASS}，FAIL ${counts.FAIL}，BLOCKED ${counts.BLOCKED}）　平台：${result.platform}　数据模式：${result.dataMode}（仅页面验证）`, ''];
+  lines.push(`文件摘要：\`${result.featureDigest}\``, '');
+  for (const scenario of result.scenarios) {
+    const env = scenario.environment ?? result.environment;
+    lines.push(`## ${scenario.title}（${scenario.status}）`, '',
+      `第 ${scenario.line} 行，声明 ${env.declaredUrl ?? '无'}，选择 ${env.selectedUrl ?? '无'}（${env.source}），实际 ${env.actualUrl ?? '未知'}`, '',
+      ...scenario.steps.map(stepLine), '');
+  }
   lines.push(`环境：入口 ${result.environment.declaredUrl ?? '未声明'}，实际 ${result.environment.actualUrl ?? '未知'}`, `复现：\`${result.rerun}\``, '');
   return lines.join('\n');
 }
