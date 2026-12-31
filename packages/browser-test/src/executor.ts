@@ -844,7 +844,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
             // 混合前提可能只是尚未定位业务记录；交回具体检查结果，不据此切换会话或要求登录。
             lastChecked = latest.id;
             lastFeedback = {
-              checks: checks.map(({ conditionId, status, actual }) => ({ conditionId, status, actual })),
+              checks,
               required: '分别处理登录状态与业务前提；依据未通过的条件决定搜索、筛选、查看或停止，不能仅因整步未通过就认定登录态失效',
             };
           }
@@ -1207,7 +1207,7 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
       }
       // 单次点击已执行，核验仍未通过时停止，避免改点其他入口。组合操作继续原有决策流程。
       if (clickKind && clickBaseline) return finish('BLOCKED', '本步已执行点击，但未能确认预期响应，停止后续操作');
-      lastFeedback = { checks: checks.map(({ conditionId, status: s, actual }) => ({ conditionId, status: s, actual })) };
+      lastFeedback = { checks };
     }
     return finish('BLOCKED', '超过决策轮次上限，仍未能完成步骤');
   } catch (error) {

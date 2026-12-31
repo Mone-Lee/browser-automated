@@ -34,6 +34,7 @@ export interface DecideExtra {
 }
 
 /** 写入类按钮名称：点击这类目标必须附带原文依据，由 CLI 从步骤原文组装。 */
+const REQUEST_BYTES = 12_000;
 const WRITE_NAME = /创建|新增|添加|编辑|修改|提交|删除|保存|确定|确认|发布|支付|下架|上架|审核|驳回|create|add|edit|update|submit|delete|remove|save|confirm|publish|pay/iu;
 
 /** 独立于生成模型的判定入口，便于注入判定替身。 */
@@ -63,10 +64,26 @@ function serviceUnavailable(message: string): boolean {
   return /\b401\b|\b403\b|\b451\b|not available in your region|地域不可用|invalid.?api.?key/iu.test(message);
 }
 
-/** 同时约束上下文与有限选项的总长度（12 kb），超预算时交回当前 Agent，不发送注定过大的请求。 */
+/**
+ * 动作判定反馈
+ * 仅传递条件结果、证据编号和简短原因，完整页面证据保留在本地报告中。
+ * 空间不足时先舍弃详情，保留条件编号和判定状态。
+ */
+function decisionState(context: Record<string, unknown>, options: Record<string, string>, feedback?: unknown): string {
+  const result = feedback as { checks?: CheckResult[]; required?: string } | undefined;
+  if (!Array.isArray(result?.checks)) return boundedState({ ...context, ...(feedback ? { feedback } : {}) }, options);
+  const checks = result.checks.map(({ conditionId, status, evidenceIds, actual }) => ({
+    conditionId, status, evidenceIds, actual: typeof actual === 'string' ? actual.slice(0, 160) : undefined,
+  }));
+  const state = JSON.stringify({ ...context, feedback: { checks, required: result.required } });
+  if (Buffer.byteLength(state + JSON.stringify(options), 'utf8') <= REQUEST_BYTES) return state;
+  return boundedState({ ...context, feedback: { checks: checks.map(({ conditionId, status }) => ({ conditionId, status })) } }, options);
+}
+
+/** 统一限制上下文与候选项的总字节数，超出预算时不发送请求。 */
 function boundedState(value: unknown, options: Record<string, string>): string {
   const state = JSON.stringify(value);
-  if (Buffer.byteLength(state + JSON.stringify(options), 'utf8') > 12_000) throw new Error('页面判定输入超过本次请求预算，需按当前步骤补充局部证据');
+  if (Buffer.byteLength(state + JSON.stringify(options), 'utf8') > REQUEST_BYTES) throw new Error('页面判定输入超过本次请求预算，需按当前步骤补充局部证据');
   return state;
 }
 
@@ -282,7 +299,7 @@ export function createTypeSafeJudge(onUnavailable?: (message: string) => void): 
       const timeout = Math.max(1, timeoutMs);
       const fallbackWord = agentFallback ? 'agent' : 'blocked';
       try {
-        const state = boundedState({ step: text, intent, sourceCapture: observation.capture, observation: described, ...(extra.feedback ? { feedback: extra.feedback } : {}) }, options);
+        const state = decisionState({ step: text, intent, sourceCapture: observation.capture, observation: described }, options, extra.feedback);
         extra.trace?.(`decide typesafe request ${JSON.stringify({ observationId: observation.id, state: JSON.parse(state), options })}`);
         const { answers } = await client.systemOne({
           state,
