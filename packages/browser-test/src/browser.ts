@@ -753,7 +753,7 @@ export function createBrowserPort(
           { id: `${id}-dialogs`, kind: 'page', source: 'dialog-text', actual: probe.dialogs ?? [] },
           { id: `${id}-rows`, kind: 'page', source: 'table-rows', actual: probe.rows },
           { id: `${id}-tables`, kind: 'page', source: 'table-structure', actual: probe.tables ?? [] },
-          { id: `${id}-date-panels`, kind: 'page', source: 'date-panels', actual: probe.datePanelOpen === true },
+          { id: `${id}-date-panels`, kind: 'page', source: 'date-panels', actual: probe.datePanelOpen },
           { id: `${id}-tabs`, kind: 'page', source: 'tab-states', actual: probe.tabs },
           { id: `${id}-steps`, kind: 'page', source: 'step-states', actual: probe.stepStates ?? [] },
           { id: `${id}-scrolls`, kind: 'page', source: 'scroll-positions', actual: probe.scrolls ?? [] },

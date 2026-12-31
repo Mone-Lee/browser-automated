@@ -165,9 +165,16 @@ export function ruleIntent(semantic: StepIntent['semantic'], rawText: string): I
     return single('interaction', clause, `${clause}后，对应区域出现${urls.length}张新增图片预览，上传完成且无错误`, { completion: 'upload' });
   }
   // 日期范围必须保留两端取值，交由日期动作层核验格式、先后顺序及面板关闭状态。
-  const dates = /^(?:在)?“[^”]+”(?:中)?选择“([^”]+)”\s*(?:到|至)\s*“([^”]+)”$/u.exec(text);
-  if (dates && normalizeDateInputValue(dates[1]) && normalizeDateInputValue(dates[2])) {
-    return single('interaction', text, `${text}后，对应日期范围的起止值均已生效且日期选择面板已关闭`);
+  const dates = /^(?:在)?“([^”]+)”(?:中)?选择“([^”]+)”\s*(?:到|至)\s*“([^”]+)”$/u.exec(text);
+  /**
+   * 识别日期范围须同时满足：
+   * 1. 原文符合日期范围句式
+   * 2. 起始值可解析
+   * 3. 结束值可解析
+   */
+  if (dates && normalizeDateInputValue(dates[2]) && normalizeDateInputValue(dates[3])) {
+    const [, field, start, end] = dates;
+    return single('interaction', text, `${text}后，对应日期范围的起止值均已生效且日期选择面板已关闭`, { dateRange: { field, start, end } });
   }
   if (/^在查询结果表格中，勾选表格首行的全选复选框$/u.test(text)) {
     return single('interaction', text, '查询结果表格的表头全选复选框已勾选');

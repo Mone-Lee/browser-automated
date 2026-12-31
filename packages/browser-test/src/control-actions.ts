@@ -54,9 +54,50 @@ function orderedOption(combo: ObservationTarget, observation: Observation, posit
   return { label: entry.label, node: selection.native ? undefined : nodes.at(index) };
 }
 
-/** 面板关闭后，用操作前的选项顺序还原目标文案，再与最新观测中的真实已选值比对。 */
+/**
+ * 控件结果核验
+ * 日期范围按同组起止值和面板状态核验，选择项按原顺序还原文案后比对已选值。
+ *
+ * @param intent 当前步骤意图
+ * @param observation 操作后的页面观测
+ * @param condition 本次核验的条件
+ * @param expanded 选项面板展开时的观测
+ */
 export function verifyControlCondition(intent: StepIntent, observation: Observation, condition: StepCondition, expanded?: Observation): CheckResult[] | undefined {
+  /**
+   * 满足任一条件时交给其他判定逻辑：
+   * 1. 不是操作步骤
+   * 2. 条件数量不为一
+   * 3. 需要页面以外的证据或截图
+   * 4. 已指定独立规则
+   */
   if (intent.semantic !== 'When' || intent.conditions.length !== 1 || condition.evidenceKind !== 'page' || condition.rule) return undefined;
+  if (condition.dateRange) {
+    const { field, start, end } = condition.dateRange;
+    const inputs = observation.targets.filter(item => item.visible && item.date)
+      .filter(item => fieldName(item.control?.field ?? '') === fieldName(field))
+      .sort((a, b) => a.date!.position - b.date!.position);
+    const panel = observation.evidence.find(item => item.source === 'date-panels');
+    const evidenceIds = [observation.id + '-targets'];
+    if (panel) evidenceIds.push(panel.id);
+    const blocked = (actual: string): CheckResult[] => [{ conditionId: condition.id, by: 'rule', status: 'BLOCKED', actual, evidenceIds }];
+    if (observation.capture.probeFailed || observation.capture.targetsTruncated) return blocked('日期控件采集不完整');
+    if (inputs.length !== 2 || !inputs[0].date!.group) return blocked('无法唯一定位日期范围');
+    const [first, last] = inputs.map(item => item.date!);
+    /**
+     * 满足任一条件时不能确定起止顺序：
+     * 1. 两端属于不同控件
+     * 2. 起始框位置不正确
+     * 3. 结束框位置不正确
+     */
+    if (first.group !== last.group || first.position !== 0 || last.position !== 1) return blocked('日期范围分组或位置不明确');
+    const expected = [normalizeDateInputValue(start, first.inputType), normalizeDateInputValue(end, last.inputType)];
+    if (expected.some(value => !value) || expected[0]! > expected[1]!) return blocked('日期范围格式或顺序无效');
+    const values = inputs.map(item => normalizeDateInputValue(item.value ?? '', item.date!.inputType));
+    if (values.some((value, index) => value !== expected[index])) return blocked('日期范围起止值未匹配');
+    if (panel?.actual !== false) return blocked('尚未确认日期选择面板关闭');
+    return [{ conditionId: condition.id, by: 'rule', status: 'PASS', actual: { field, values, panelOpen: false }, evidenceIds }];
+  }
   const text = intent.source.original;
   const match = /^(?:When|And)\s+(?:在)?[「“"]([^」”"]+)[」”"](?:中)?(?:取消|仅|只)?(?:选择|切换为)[「“"]([^」”"]+)[」”"]$/u.exec(text);
   const position = optionPosition(text);
