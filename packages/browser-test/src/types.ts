@@ -379,7 +379,17 @@ export type StepResult = { source: StepIntent['source'] } & (
     }
 );
 
+/** 各场景分别保存文件声明、运行选择及接管后的真实落点。 */
+export interface EntryEnvironment {
+  declaredUrl?: string;
+  selectedUrl?: string;
+  actualUrl?: string;
+  source: 'feature' | 'explicit' | 'confirmed' | 'missing';
+}
+
 export interface ScenarioResult {
+  line?: number;
+  environment?: EntryEnvironment;
   title: string;
   status: Verdict;
   steps: StepResult[];
@@ -397,7 +407,8 @@ export interface EvidenceRecord {
 export interface FeatureResult {
   feature: string;
   featureDigest: string;
-  environment: { declaredUrl?: string; actualUrl?: string; source: 'feature' };
+  /** 兼容单入口报告，取首场景；完整选择见各场景。 */
+  environment: EntryEnvironment;
   /** 仅记录登录态来源、加载及接管保存结果，不包含凭证或命令原始输出。 */
   authState?: string[];
   platform: 'web';

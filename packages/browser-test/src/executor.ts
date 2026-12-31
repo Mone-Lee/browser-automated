@@ -7,9 +7,10 @@ import { join } from 'node:path';
 import { normalizeDateInputValue } from '#browser-core/date-option';
 import { canScrollContainer, extractUploadUrls, findUploadTarget, planControlAction, verifyControlAction, verifyControlCondition, uploadPreviewIdentities, type PendingInput } from './control-actions.js';
 import { isLoginObservation, type BrowserPort } from './browser.js';
+import { declaredEntries } from './feature-address.js';
 import type { FeatureStep } from './feature.js';
 import { describeObservation, matchesNavigationTarget, observationProgressKey, type ModelClient } from './model.js';
-import type { ActionDecision, ActionRecord, AtomicAction, CheckResult, ConditionRule, Observation, StepCondition, StepIntent, StepResult, TableView, Verdict } from './types.js';
+import type { EntryEnvironment, ActionDecision, ActionRecord, AtomicAction, CheckResult, ConditionRule, Observation, StepCondition, StepIntent, StepResult, TableView, Verdict } from './types.js';
 import { aggregate, judgeConditions } from './verdict.js';
 import type { JudgeClient } from './typesafe-judge.js';
 import { JudgeUnavailableError } from './judge-errors.js';
@@ -33,6 +34,9 @@ export interface ExecutionContext {
   shotsDir: string;
   /** 场景已确认的入口地址；open 动作只允许回到该地址。 */
   entryUrl?: string;
+  /** 预检选定的入口与本场景首次导航后的实际落点。 */
+  environment?: EntryEnvironment;
+  entryReady?: boolean;
   /** 本份用例明确给出的入口；只允许同站点回查取证，不从名称猜测地址。 */
   confirmedEntryUrls?: string[];
   /** 当前场景实际发生的跨页导航，只保存页面行上下文与真实地址，用于关联同一业务对象。 */
@@ -67,12 +71,11 @@ const WRITE_GATED_ROLES = new Set(['button', 'link', 'switch', 'checkbox']);
 const INPUT_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 const ENTRY_CONDITION_ID = 'entry';
 const ENTER_FILL_ROLES = new Set(['searchbox', 'combobox', 'textbox']);
-const ENTRY_URL = /https?:\/\/[^\s"'“”‘’）)，,；;]+/u;
 const TAB_SWITCH = /(?:切换到|选择)(?:商品列表的)?[「“"]?([^「」“”"\n]+?)[」”"]?页签$/u;
 
 /** 提取 Given 步骤中已确认的入口地址；入口步骤与场景前置检查共用同一规则。 */
 export function entryUrlOf(step: Pick<SemanticStep, 'semantic' | 'text'>): string | undefined {
-  return step.semantic === 'Given' ? ENTRY_URL.exec(step.text)?.[0] : undefined;
+  return step.semantic === 'Given' ? declaredEntries(step.text)[0] : undefined;
 }
 
 /** 入口地址的 origin；地址无法解析时返回 undefined，调用方按“入口不明确”处理。 */
@@ -579,58 +582,19 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
   const loginHandoffMessage = () => `${ctx.port.loginHandoffReason?.() ?? '需要登录'}，请在已打开的 Chrome 窗口中完成登录。`;
 
   try {
-    // 1. 入口地址由宿主确定性打开并核验 origin；原步骤中的其余前提（登录、数据等）仍交给模型解释。
-    const entry = entryUrlOf(step);
+    // 首步打开批准入口，旧版声明仍按原文核验其余前提。
+    const declared = entryUrlOf(step);
+    const entry = ctx.entryUrl && ctx.environment ? undefined : ctx.environment?.selectedUrl ?? declared;
     const entryOrigin = entry ? originOf(entry) : undefined;
     if (entry) {
       if (!entryOrigin) return finish('BLOCKED', `入口地址无法解析：${entry}`);
       if (ctx.entryUrl && originOf(ctx.entryUrl) !== entryOrigin) return finish('BLOCKED', `同一场景出现不同应用入口（${originOf(ctx.entryUrl)} 与 ${entryOrigin}），首期不支持跨应用场景`);
       if (ctx.limits.maxActions < 1) return finish('BLOCKED', `超过 ${ctx.limits.maxActions} 次原子动作预算`);
     }
-    // 只识别生成器的标准纯入口句式；混合登录或数据前提仍交给当前 Agent 解释。
-    const pureEntry = Boolean(entry && /^本次访问地址为\s*["“]https?:\/\/[^"”]+["”]\s*$/u.test(step.text));
-    // 不完整的业务行条件不能退回普通点击，即使当前页面只有一个同名按钮。
-    if (rowClick === null) {
-      return finish('BLOCKED', '无法解析业务行定位条件，请使用：在商品编码为“SPU002”的行点击“删除”');
-    }
-    const ruled = pureEntry ? undefined : ruleIntent(step.semantic, step.text);
-    if (!ctx.model && !pureEntry && !ruled) return finish('BLOCKED', '无法按规则解释该步骤，请改写为支持的句式（输入、选择、切换、勾选、图片上传、点击、受限按键、页面文本、控件或表格断言）');
-    const intentKey = JSON.stringify([step.semantic, step.text, Boolean(entry)]);
-    const cachedIntent = ctx.intentCache?.get(intentKey);
-    progress('解释当前步骤');
-    const interpretStarted = Date.now();
-    let raw = pureEntry
-      ? { kind: 'precondition', scope: { description: '访问已确认入口' }, conditions: [] }
-      : cachedIntent ?? ruled ?? await ctx.model!.json(INTERPRET_PROMPT, { step: source.original, semantic: step.semantic, scenario: ctx.scenario, entryOpened: Boolean(entry) }, remaining());
-    ctx.trace(`interpret durationMs=${Date.now() - interpretStarted} source=${pureEntry || (!cachedIntent && ruled) ? 'rule' : cachedIntent ? 'cache' : 'agent'}`);
-    let invalid = validateIntent(raw, step, Boolean(entry));
-    // 只按原文复核一次，不提供页面观测，避免为迎合实际结果而降低断言要求。
-    const needsEvidenceReview = !invalid && (raw as StepIntent).conditions.some(item => item.evidenceKind === 'data');
-    if (!pureEntry && ctx.model && remaining() > 0 && (invalid || needsEvidenceReview)) {
-      const feedback = invalid ?? '复核证据类型：页面可见数据应归 page；原文明确要求外部直接证据时保留 data，不得删除、弱化或增加预期';
-      ctx.trace(`step ${step.line} intent-review: ${feedback}`);
-      raw = await ctx.model!.json(INTERPRET_PROMPT, {
-        step: source.original, semantic: step.semantic, scenario: ctx.scenario, entryOpened: Boolean(entry),
-        previous: raw, feedback,
-      }, remaining());
-      invalid = validateIntent(raw, step, Boolean(entry));
-      ctx.trace(`step ${step.line} intent-review ${invalid ? `invalid: ${invalid}` : 'accepted'}`);
-    }
-    if (invalid) return finish('BLOCKED', `无法明确解释步骤：${invalid}`);
-    const parsed = raw as Pick<StepIntent, 'kind' | 'scope' | 'conditions'>;
-    if (!pureEntry) ctx.intentCache?.set(intentKey, parsed);
-    const entryCondition: StepCondition[] = entry ? [{ id: ENTRY_CONDITION_ID, expected: `页面位于 ${entryOrigin}`, evidenceKind: 'page', rule: { type: 'url-contains', value: entryOrigin! } }] : [];
-    const requestedTab = TAB_SWITCH.exec(step.text)?.[1]?.trim();
-    const parsedConditions = parsed.conditions.map(condition => requestedTab && condition.evidenceKind === 'page'
-      && condition.expected.includes(requestedTab) && /页签|切换/u.test(condition.expected)
-      ? { ...condition, rule: { type: 'tab-selected' as const, name: requestedTab } }
-      : condition.rule?.type === 'target-present' && (/列|单元格/u.test(step.text) || ![...step.text.matchAll(/[「“"]([^」”"]+)[」”"]/gu)].some(match => match[1].trim() === (condition.rule as { name: string }).name.trim()))
-        ? { ...condition, rule: undefined } : condition);
-    const intent: StepIntent = { source, semantic: step.semantic, kind: parsed.kind, scope: parsed.scope, conditions: [...entryCondition, ...parsedConditions] };
-    visualObservation = intent.conditions.some(condition => condition.evidenceKind === 'visual');
-    ctx.trace(`step ${step.line} intent kind=${intent.kind} conditions=${intent.conditions.map(item => `${item.id}:${item.evidenceKind}:${item.rule?.type ?? 'no-rule'}`).join(',')}`);
-
-    let latest: Observation;
+    // 仅移除明确的入口短语，混合前提必须单独核验。
+    const remainder = declared ? step.text.replace(declared, '').replace(/(?:本次访问地址为|打开|访问)\s*["“「]?["”」]?/u, '').replace(/^[，,、\s]*(?:且|并)?|(?:并|且)?[，,、\s]*$/gu, '').trim() : step.text;
+    const pureEntry = Boolean(declared && !remainder);
+    let landing: Observation | undefined;
     if (entry) {
       const firstEntry = !ctx.entryUrl;
       ctx.entryUrl = entry;
@@ -647,13 +611,14 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         }
       } else outcome = await ctx.port.act({ type: 'open', url: entry }, EMPTY_OBSERVATION);
       await new Promise(resolve => setTimeout(resolve, SETTLE_MS * 2));
-      latest = await observe();
-      actions.push({ decision: { observationId: EMPTY_OBSERVATION.id, reason: firstEntry ? '重置场景页面并打开入口' : '打开入口', kind: 'act', action: { type: 'open', url: entry } }, afterObservationId: latest.id, outcome });
+      landing = await observe();
+      actions.push({ decision: { observationId: EMPTY_OBSERVATION.id, reason: firstEntry ? '重置场景页面并打开入口' : '打开入口', kind: 'act', action: { type: 'open', url: entry } }, afterObservationId: landing.id, outcome });
       // 自动登录态失效时先尝试一次浏览器配置；回退与接管后都重新核验页面。
-      if (isLoginObservation(latest) || latest.url === 'about:blank') {
-        latest = await retryAuthStateFallback() ?? latest;
+      if (isLoginObservation(landing) || landing.url === 'about:blank') {
+        landing = await retryAuthStateFallback() ?? landing;
       }
-      if (isLoginObservation(latest)) {
+      if (ctx.environment) ctx.environment.actualUrl = landing.url;
+      if (isLoginObservation(landing)) {
         ctx.trace('auth-state-review: 入口疑似需要登录，进入 HANDOFF');
         const paused = Date.now();
         progress(`等待人工操作：${loginHandoffMessage()}`);
@@ -661,30 +626,104 @@ export async function executeStep(step: SemanticStep, ctx: ExecutionContext): Pr
         deadline += Date.now() - paused;
         ctx.trace(`handoff ${resumed ? 'resumed' : 'unavailable'}: 入口登录核验`);
         if (!resumed) return finish('BLOCKED', '入口需要登录但无法人工接管');
-        latest = await observe();
-        if (isLoginObservation(latest)) return finish('BLOCKED', '人工接管后仍停留在登录页');
+        landing = await observe();
+        if (ctx.environment) ctx.environment.actualUrl = landing.url;
+        if (isLoginObservation(landing)) return finish('BLOCKED', '人工接管后仍停留在登录页');
       }
       ctx.trace('auth-state-review: 继续使用本次页面证据核验入口及登录前提');
       // 标准入口要求路径与路由一致，避免同站点错误页面被 origin 检查放行。
-      if (pureEntry) {
+      const mapped = ctx.environment && ctx.environment.source !== 'feature';
+      if (mapped || step.text.startsWith('本次访问地址为')) {
         const expected = new URL(entry);
-        const actual = new URL(latest.url);
-        if (actual.origin !== expected.origin || actual.pathname !== expected.pathname || actual.hash !== expected.hash) {
-          checks = [{ conditionId: ENTRY_CONDITION_ID, by: 'rule', status: 'FAIL', actual: latest.url, evidenceIds: [`${latest.id}-url`] }];
+        const actual = new URL(landing.url);
+        /**
+         * 任一项不符均阻断后续动作：
+         * 1. 页面来源
+         * 2. 页面路径
+         * 3. 前端路由
+         * 4. 入口指定的查询参数
+         */
+        if (actual.origin !== expected.origin || actual.pathname !== expected.pathname || actual.hash !== expected.hash || (expected.search && expected.search !== actual.search)) {
+          checks = [{ conditionId: ENTRY_CONDITION_ID, by: 'rule', status: 'FAIL', actual: landing.url, evidenceIds: [`${landing.id}-url`] }];
           return finish('BLOCKED', '入口地址未能打开到预期路径及路由，可能被重定向');
         }
       }
-      if (!parsed.conditions.length) {
-        progress('核验当前步骤的预期结果');
-        checks = await judgeConditions(intent, intent.conditions, latest, ctx.judge, remaining(), ctx.model, ctx.trace);
-        if (remaining() <= 0) return finish('BLOCKED', timeoutReason());
-        const status = aggregate(checks);
-        ctx.trace(`auth-state-review: 入口复核 ${status}`);
-        return finish(status === 'PASS' ? 'PASS' : 'BLOCKED', status === 'PASS' ? undefined : '入口地址未能打开到预期站点，可能被重定向');
-      }
-    } else {
-      latest = await observe();
+      if (originOf(landing.url) !== entryOrigin) return finish('BLOCKED', '入口实际来源与批准站点不符');
+      ctx.entryReady = true;
     }
+    if (pureEntry && !entry) {
+      landing = await observe();
+      if (new URL(landing.url).href !== new URL(ctx.entryUrl!).href) return finish('BLOCKED', '当前页面已离开确认入口');
+      return finish('PASS');
+    }
+    const businessText = remainder.replace(/“[^”]*”/gu, '');
+    if (step.semantic !== 'When' && /(?:数据库|服务端|后端|后台(?:已|应|返回|保存|记录)|持久化|接口(?:响应|返回|调用)|响应体|HTTP 状态)/iu.test(businessText)) {
+      return finish('BLOCKED', '缺少后台业务条件所需的直接证据，当前页面执行无法核验');
+    }
+    // 不完整的业务行条件不能退回普通点击，即使当前页面只有一个同名按钮。
+    if (rowClick === null) {
+      return finish('BLOCKED', '无法解析业务行定位条件，请使用：在商品编码为“SPU002”的行点击“删除”');
+    }
+    const ruled = pureEntry ? undefined : ruleIntent(step.semantic, remainder);
+    /**
+     * 同时满足以下条件时无法解释业务要求：
+     * 1. 调用方未提供解释模型
+     * 2. 当前步骤含业务内容
+     * 3. 无匹配的本地规则
+     */
+    if (!ctx.model && !pureEntry && !ruled) return finish('BLOCKED', '无法按规则解释该步骤，请改写为支持的句式（输入、选择、切换、勾选、图片上传、点击、受限按键、页面文本、控件或表格断言）');
+    const intentKey = JSON.stringify([step.semantic, step.text, Boolean(declared)]);
+    const cachedIntent = ctx.intentCache?.get(intentKey);
+    progress('解释当前步骤');
+    const interpretStarted = Date.now();
+    let raw = pureEntry
+      ? { kind: 'precondition', scope: { description: '访问已确认入口' }, conditions: [] }
+      : cachedIntent ?? ruled ?? await ctx.model!.json(INTERPRET_PROMPT, { step: source.original, semantic: step.semantic, scenario: ctx.scenario, entryOpened: Boolean(declared) }, remaining());
+    ctx.trace(`interpret durationMs=${Date.now() - interpretStarted} source=${pureEntry || (!cachedIntent && ruled) ? 'rule' : cachedIntent ? 'cache' : 'agent'}`);
+    let invalid = validateIntent(raw, step, pureEntry);
+    // 只按原文复核一次，不提供页面观测，避免为迎合实际结果而降低断言要求。
+    const needsEvidenceReview = !invalid && (raw as StepIntent).conditions.some(item => item.evidenceKind === 'data');
+    /**
+     * 同时满足以下条件时复核解释：
+     * 1. 步骤包含业务条件
+     * 2. 有可用的解释模型
+     * 3. 剩余时间充足
+     * 4. 解释无效或需复核外部证据要求
+     */
+    if (!pureEntry && ctx.model && remaining() > 0 && (invalid || needsEvidenceReview)) {
+      const feedback = invalid ?? '复核证据类型：页面可见数据应归 page；原文明确要求外部直接证据时保留 data，不得删除、弱化或增加预期';
+      ctx.trace(`step ${step.line} intent-review: ${feedback}`);
+      raw = await ctx.model!.json(INTERPRET_PROMPT, {
+        step: source.original, semantic: step.semantic, scenario: ctx.scenario, entryOpened: Boolean(declared),
+        previous: raw, feedback,
+      }, remaining());
+      invalid = validateIntent(raw, step, pureEntry);
+      ctx.trace(`step ${step.line} intent-review ${invalid ? `invalid: ${invalid}` : 'accepted'}`);
+    }
+    if (invalid) return finish('BLOCKED', `无法明确解释步骤：${invalid}`);
+    const parsed = raw as Pick<StepIntent, 'kind' | 'scope' | 'conditions'>;
+    if (!pureEntry) ctx.intentCache?.set(intentKey, parsed);
+    const entryCondition: StepCondition[] = pureEntry ? [{ id: ENTRY_CONDITION_ID, expected: `页面位于 ${entryOrigin}`, evidenceKind: 'page', rule: { type: 'url-contains', value: entryOrigin! } }] : [];
+    const requestedTab = TAB_SWITCH.exec(step.text)?.[1]?.trim();
+    const parsedConditions = parsed.conditions.map(condition => requestedTab && condition.evidenceKind === 'page'
+      && condition.expected.includes(requestedTab) && /页签|切换/u.test(condition.expected)
+      ? { ...condition, rule: { type: 'tab-selected' as const, name: requestedTab } }
+      : condition.rule?.type === 'target-present' && (/列|单元格/u.test(step.text) || ![...step.text.matchAll(/[「“"]([^」”"]+)[」”"]/gu)].some(match => match[1].trim() === (condition.rule as { name: string }).name.trim()))
+        ? { ...condition, rule: undefined } : condition);
+    const intent: StepIntent = { source, semantic: step.semantic, kind: parsed.kind, scope: parsed.scope, conditions: [...entryCondition, ...parsedConditions] };
+    visualObservation = intent.conditions.some(condition => condition.evidenceKind === 'visual');
+    ctx.trace(`step ${step.line} intent kind=${intent.kind} conditions=${intent.conditions.map(item => `${item.id}:${item.evidenceKind}:${item.rule?.type ?? 'no-rule'}`).join(',')}`);
+
+    if (pureEntry && landing) {
+      progress('核验当前步骤的预期结果');
+      checks = await judgeConditions(intent, intent.conditions, landing, ctx.judge, remaining(), ctx.model, ctx.trace);
+      if (remaining() <= 0) return finish('BLOCKED', timeoutReason());
+      const status = aggregate(checks);
+      ctx.trace(`auth-state-review: 入口复核 ${status}`);
+      return finish(status === 'PASS' ? 'PASS' : 'BLOCKED', status === 'PASS' ? undefined : '入口地址未能打开到预期站点，可能被重定向');
+    }
+    let latest: Observation = landing && !visualObservation ? landing : await observe();
+
 
     // 对仅要求查看任一行指定列的步骤，先根据当前表格结构映射列，再核验单元格是否进入视野。
     if (step.semantic === 'When' && /^查看任一[^，,；;]*行的[^，,；;]+列$/u.test(step.text.trim())) {

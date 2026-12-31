@@ -8,7 +8,7 @@ import { VERSION, importXMind } from '../index.js';
 import { createInterface } from 'node:readline/promises';
 import { DRAFT_RULES, readPreviewDraft, reviewPreview, listTodos, renderDraftPreview, refreshDraftPreviewHeader, draftFromAgentSteps, generateFeatureDraft, loadAgentSteps, loadCasesImport, loadWorkflowImport, validateFeatureDraft, reviewFeatureDraft, saveDirectFeatureDraft, saveFeatureDraft } from '../feature-gen.js';
 import { prepareAddresses, confirmAddress } from '../feature-address.js';
-import { findPendingConfirmations, parseFeatureFile } from '../feature.js';
+import { findPendingConfirmations, parseFeature } from '../feature.js';
 import { createAgentModel } from '../model.js';
 import { createTypeSafeJudge, type JudgeClient } from '../typesafe-judge.js';
 import { runFeature } from '../run.js';
@@ -30,7 +30,7 @@ const help = `browser-test ${VERSION}
   browser-test feature rules
   browser-test feature todos <草案名> [--id <编号>]
   browser-test feature resolve <草案名> <编号> keep|delete|"<Given|When|Then|And 完整步骤>"
-  browser-test run <feature 文件> [--from-scenario <编号>] [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]
+  browser-test run <feature 文件> [--scenario <编号> | --from-scenario <编号>] [--entry <完整地址>] [--reuse-entry <result.json>] [--confirm-entry] [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]
   browser-test reply <agent-request 中的 responseFile> --select <目标编号> [--value <原文中的填写值>] | --blocked <原因> | --handoff <说明> | --result <JSON> | --result-file <JSON 文件>
   browser-test --help
   browser-test --version
@@ -45,9 +45,9 @@ feature gen 默认支持逐项交互确认；--draft 在 .browser-test/features/
 --direct 跳过逐项确认并保留 # TODO(确认)；调用方须直接修改生成文件，清除待确认项后才能执行。
 审阅差异只输出到终端；默认不覆盖已有 feature，--merge 保留已有同名场景并追加缺失场景，--overwrite 整体覆盖。最终写入成功后自动删除草案预览。
 通过 --cases 生成的 feature 文件名追加来源后缀，避免不同资料整理的用例与同模块的 XMind 用例冲突。
-生成阶段按应用、页面和环境复用 .browser-test/features/ 中的已确认地址；缺失或冲突用 feature addresses 集中确认，确认一次应用于同页用例。
+生成、审阅和保存无需入口。feature addresses 仅维护旧版地址草案。运行时用 --entry 选择环境，或用 --reuse-entry 复用同版同范围报告。
 run 仅支持单应用 Web 执行，暂不支持跨应用流程。步骤由规则解释，页面元素选择与判定只使用 TypeSafe jev（必须设置 TYPESAFE_API_KEY），不会转给当前 Agent，TypeSafe 任一次调用失败即中止整次运行；规则无法解释的句式直接受阻；默认打开可见窗口以便登录接管，--headless 下无法接管。产物写入 .browser-test/artifacts/<时间>/（result.json、report.md、trace.log、shots/）。退出码：0=PASS、1=FAIL、2=BLOCKED 或工具错误。
-run 默认在步骤 FAIL 或 BLOCKED 后停止同场景后续步骤；--continue-on-failure 则继续执行其余步骤（适用于步骤互不依赖的用例），场景结论仍按实际结果汇总。
+run 默认在步骤 FAIL 或 BLOCKED 后停止同场景后续步骤；--continue-on-failure 则继续执行独立步骤（入口或 Given 前提未通过仍停止本场景），场景结论仍按实际结果汇总。
 run 默认清理之前登记的托管窗口，再启动新会话；--keep-previous-browser 保留旧窗口及其记录，后续默认运行仍会统一清理。
 run 默认按入口 origin 查找 BROWSER_TEST_AUTH_STATE_DIR 或 .browser-test/states/ 中的登录态；缺失或失效时尝试一次 Chrome Default 配置，可用 --profile 指定其他配置。--state 指定已有文件且不自动回退配置；--no-state 禁用加载、保存及配置导入，与 --state、--profile 互斥。导入后仍须核验页面，未登录则人工接管。
 agent-request 包含 requestFile、responseFile、id 和 expiresAt。读取请求中的 system 与 input，使用当前 AI 生成结果，
@@ -237,6 +237,10 @@ async function generate(args: string[]): Promise<void> {
 
 /** 解析 feature（含待确认项阻断）后在真实 Web 环境按用例执行；退出码 0=PASS、1=FAIL、2=BLOCKED 或工具错误。 */
 async function runFeatureCommand(args: string[]): Promise<void> {
+  let scenarioNumber: number | undefined;
+  let entry: string | undefined;
+  let reusePath: string | undefined;
+  let confirmEntry = false;
   let fromScenario: number | undefined;
   let headless = false;
   let keepPreviousBrowser = false;
@@ -247,7 +251,22 @@ async function runFeatureCommand(args: string[]): Promise<void> {
   const files: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
-    if (argument === '--from-scenario') {
+    if (argument === '--entry' || argument === '--reuse-entry') {
+      const value = args[++index];
+      if (!value || value.startsWith('--')) throw new Error(`${argument} 缺少参数`);
+      if (argument === '--entry') {
+        if (entry) throw new Error('本次存在多个入口候选，请明确选择一个 --entry');
+        entry = value;
+      } else {
+        if (reusePath) throw new Error('请明确选择一份历史报告');
+        reusePath = value;
+      }
+    } else if (argument === '--confirm-entry') confirmEntry = true;
+    else if (argument === '--scenario') {
+      const value = args[++index];
+      if (!/^[1-9]\d*$/u.test(value) || scenarioNumber) throw new Error('--scenario 需要唯一的正整数场景编号');
+      scenarioNumber = Number(value);
+    } else if (argument === '--from-scenario') {
       const value = args[++index];
       /**
        * 满足任一条件时拒绝起始场景参数：
@@ -275,8 +294,14 @@ async function runFeatureCommand(args: string[]): Promise<void> {
   if (statePath && noState) throw new Error('--state 与 --no-state 不能同时使用');
   if (profile && noState) throw new Error('--profile 与 --no-state 不能同时使用');
   if (statePath && !(await stat(statePath)).isFile()) throw new Error('--state 必须指定已存在的登录态文件');
-  if (files.length !== 1) throw new Error('用法：browser-test run <feature 文件> [--from-scenario <编号>] [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]');
-  const feature = await parseFeatureFile(files[0]);
+  if (files.length !== 1) throw new Error('用法：browser-test run <feature 文件> [--scenario <编号> | --from-scenario <编号>] [--entry <完整地址>] [--reuse-entry <result.json>] [--confirm-entry] [--headless] [--state <路径>] [--profile <名称或路径>] [--no-state] [--keep-previous-browser] [--continue-on-failure]');
+  if (confirmEntry && !entry) throw new Error('--confirm-entry 需要指定 --entry');
+  const content = await readFile(files[0]);
+  const feature = parseFeature(content.toString('utf8'), resolve(files[0]));
+  if (scenarioNumber) {
+    if (fromScenario || scenarioNumber > feature.scenarios.length) throw new Error('场景编号越界或与 --from-scenario 冲突');
+    feature.scenarios = [feature.scenarios[scenarioNumber - 1]];
+  }
   if (fromScenario !== undefined) {
     if (fromScenario > feature.scenarios.length) throw new Error('--from-scenario 超出场景总数');
     feature.scenarios = feature.scenarios.slice(fromScenario - 1);
@@ -286,21 +311,32 @@ async function runFeatureCommand(args: string[]): Promise<void> {
    * 
    * 因为同一个路径的 .feature 文件可能之后被修改。有 digest 后，可以确认报告究竟对应哪一版内容
    */
-  const digest = createHash('sha256').update(await readFile(feature.file)).digest('hex');
-  // run 的元素选择与页面判定只使用 TypeSafe，不降级给当前 Agent；缺少密钥时在打开浏览器之前就停止。
-  if (!process.env.TYPESAFE_API_KEY) throw new Error('run 需要设置 TYPESAFE_API_KEY：页面元素选择与判定只使用 TypeSafe jev，不会转给当前 Agent');
-  const judge: JudgeClient = createTypeSafeJudge(message => console.error(`TypeSafe jev 调用失败：${message}`));
-  console.log(`判定模型：TypeSafe jev（${process.env.TYPESAFE_DEFAULT_MODEL?.trim() || 'jev-latest'}；仅使用 TypeSafe，失败即中止）`);
+  const digest = createHash('sha256').update(content).digest('hex');
+  const reuseEntry = reusePath ? JSON.parse(await readFile(reusePath, 'utf8')) as FeatureResult : undefined;
+  if (reusePath && !Array.isArray(reuseEntry?.scenarios)) throw new Error('--reuse-entry 需要有效的运行报告 result.json');
   const { createBrowserPort } = await import('../browser.js');
-  const port = createBrowserPort({ headless, timeoutMs: 30_000, statePath, noState, profile, keepPreviousBrowser });
+  let port: ReturnType<typeof createBrowserPort> | undefined;
+  /**
+   * 启动浏览器
+   * 所有场景入口通过预检后才检查判定凭据并创建本次会话。
+   */
+  const openBrowser = () => {
+    if (!process.env.TYPESAFE_API_KEY) throw new Error('run 需要设置 TYPESAFE_API_KEY：页面元素选择与判定只使用 TypeSafe jev，不会转给当前 Agent');
+    console.log(`判定模型：TypeSafe jev（${process.env.TYPESAFE_DEFAULT_MODEL?.trim() || 'jev-latest'}；仅使用 TypeSafe，失败即中止）`);
+    port = createBrowserPort({ headless, timeoutMs: 30_000, statePath, noState, profile, keepPreviousBrowser });
+    return port;
+  };
+  const judge: JudgeClient | undefined = process.env.TYPESAFE_API_KEY ? createTypeSafeJudge(message => console.error(`TypeSafe jev 调用失败：${message}`)) : undefined;
+  const scope = scenarioNumber ? ` --scenario ${scenarioNumber}` : fromScenario ? ` --from-scenario ${fromScenario}` : '';
   try {
     const { result, directory } = await runFeature(feature, {
-      port, judge, digest, featureArgument: files[0], continueOnFailure, limits: { stepMs: 300_000 },
+      port: openBrowser, judge, digest, entry, reuseEntry, confirmEntry,
+      featureArgument: files[0] + scope, continueOnFailure, limits: { stepMs: 300_000 },
       runsDirectory: resolve('.browser-test', 'artifacts'), log: line => console.log(line),
     });
     await printRunSummary(result, directory);
   } finally {
-    port.close();
+    port?.close();
   }
 }
 
