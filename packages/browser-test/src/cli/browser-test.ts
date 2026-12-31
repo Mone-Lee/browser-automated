@@ -196,7 +196,6 @@ async function generate(args: string[]): Promise<void> {
   }
   const draft = await buildDraft(options);
   validateFeatureDraft(draft);
-  let addressRequests = await prepareAddresses(draft, out);
   if (options['--direct']) {
     await ensureFeatureDirectory();
     const review = await reviewFeatureDraft(draft, out);
@@ -206,7 +205,7 @@ async function generate(args: string[]): Promise<void> {
     const skipped = review.files.filter(file => !writtenSet.has(file.path)).map(file => file.path);
     console.log(`已直接生成 ${written.length} 个 Gherkin 文件；已有 ${skipped.length} 个文件未覆盖。${written.length ? `\n${written.join('\n')}` : ''}${skipped.length ? `\n未覆盖：\n${skipped.join('\n')}` : ''}`);
     if (pending.length) console.log(`检测到 ${pending.length} 项待确认，已停止后续流程。请直接修改生成的 feature，清除 # TODO(确认) 或 # 待确认 后再执行。`);
-    else console.log('生成文件中没有待确认项；执行能力开放后可直接运行。');
+    else console.log('用例已生成，没有待确认的问题。请先确认用例内容，再选择要在哪个环境运行（如本地或测试环境），并提供对应的页面地址。');
     return;
   }
   if (options['--draft']) {
@@ -218,20 +217,7 @@ async function generate(args: string[]): Promise<void> {
   }
   const rl = options['--review'] ? undefined : createInterface({ input: process.stdin, output: process.stdout });
   try {
-    if (rl) {
-      while (addressRequests.length) {
-        const request = addressRequests[0];
-        console.log(JSON.stringify({ id: request.id, ...request.visit, scenarios: request.scenarios.map(s => s.title), candidates: request.candidates }, null, 2));
-        const application = request.visit.application || (await rl.question('应用名称：')).trim();
-        const page = request.visit.page || (await rl.question('页面名称：')).trim();
-        const environment = (await rl.question(`环境（回车保留${request.visit.environment ?? '未区分环境'}）：`)).trim() || request.visit.environment;
-        const url = (await rl.question('本次访问完整 URL（应用于以上用例）：')).trim();
-        confirmAddress(request, url, application, page, environment);
-        addressRequests = await prepareAddresses(draft, out);
-      }
-      await resolveTodos(draft, rl);
-    }
-    if (addressRequests.length) console.log(`尚有 ${addressRequests.length} 组地址待确认，请使用 feature addresses <草案名>`);
+    if (rl) await resolveTodos(draft, rl);
     const review = await reviewFeatureDraft(draft, out, strategy);
     console.log(review.diff);
     if (rl) {
@@ -400,6 +386,9 @@ async function addresses(args: string[]): Promise<void> {
   const path = previewFile(file);
   const original = await readFile(path, 'utf8');
   const out = outputDirectory(options['--out']);
+  if (!/^\s*# (?:访问页面:|TODO\(确认\): 请通过 feature addresses)/mu.test(original)) {
+    throw new Error('该预览没有旧版地址标记，无需确认地址，请审阅后使用 run --entry');
+  }
   const draft = readPreviewDraft(original);
   validateFeatureDraft(draft);
   let requests = await prepareAddresses(draft, out);

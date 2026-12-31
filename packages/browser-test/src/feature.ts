@@ -96,6 +96,7 @@ export function parseFeature(content: string, file = '<feature>'): ParsedFeature
     }
     const step = /^(Given|When|Then|And)\s+(.+)$/u.exec(text);
     if (step) {
+      if (step[2].includes('【待补充】')) fail(line, '步骤仍有待补充内容');
       if (!scenario) fail(line, '步骤必须位于 Scenario 之内');
       scenario!.steps.push({ keyword: step[1] as FeatureStep['keyword'], text: step[2].trim(), line });
       return;

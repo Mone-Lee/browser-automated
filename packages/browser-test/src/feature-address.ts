@@ -1,4 +1,4 @@
-/** 管理生成阶段的页面地址确认与复用；只读取指定目录的已确认用例，不访问页面或推测路由。 */
+/** 校验运行入口与维护旧版草案的地址确认和复用；只读取指定目录的已确认用例，不访问页面或推测路由。 */
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FeatureDraft, DraftScenario } from './feature-gen.js';
@@ -23,7 +23,32 @@ export interface AddressRequest {
 /** 只接受可直接访问的 HTTP(S) 完整地址，保留用户原始字符串，不拼接或改写路径。 */
 export function validAddress(value: unknown): value is string {
   if (typeof value !== 'string' || /[\s\u0000-\u001f]/u.test(value)) return false;
-  try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !!url.hostname; } catch { return false; }
+  if (!/^https?:\/\/[^/\\]/iu.test(value) || value.includes('\\')) return false;
+  try { const url = new URL(value); return !url.username && !url.password; } catch { return false; }
+}
+
+/**
+ * 旧版入口读取
+ * 标准声明必须完整有效。混合前提中的多个入口全部交给运行预检，避免只检查首个地址。
+ */
+export function declaredEntries(text: string): string[] {
+  const declaration = /^(?:本次访问地址为|打开|访问)\s*["“「]([^"”」]*)["”」]$/u.exec(text);
+  const explicit = /^本次访问地址为/u.test(text);
+  const looksLikeUrl = /^(?:https?:|[a-z]+:\/\/)/iu;
+  // 带引号的页面名称仍是业务前提。
+  if (declaration && !explicit) {
+    if (!looksLikeUrl.test(declaration[1])) return [];
+  }
+  const urls = declaration ? [declaration[1]] : text.match(/https?:\/\/[^\s"'“”‘’「」）)，,；;。]*/giu) ?? [];
+  const navigation = /(?:打开|访问)\s*["“「]?(?:https?:|[a-z]+:\/\/)/iu.test(text);
+  /**
+   * 未解析出地址时，以下任一情况均为非法输入：
+   * 1. 使用标准地址声明
+   * 2. 导航动作带有协议前缀
+   */
+  if (!urls.length && (explicit || navigation)) throw new Error('访问地址无效，请提供完整 HTTP(S) 地址');
+  if (urls.some(url => !validAddress(url))) throw new Error('访问地址无效，请提供无内嵌凭据的完整 HTTP(S) 地址');
+  return urls;
 }
 
 /** 页面身份按明确文本匹配；未知身份不共享，避免同名页面或未知环境串用。 */
